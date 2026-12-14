@@ -30,7 +30,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test default features
-        run: cargo test
+        run: cargo test --workspace
 
       - name: Check feature combinations
         run: |
@@ -148,3 +148,18 @@ jobs:
 
       - name: Verify existing hardcoded vectors
         run: python verify_existing_vectors.py
+
+      - name: Verify all-dtype integer vectors
+        run: python verify_integers_dtypes.py
+
+      - name: Verify continuous-draw vectors
+        run: python verify_continuous.py
+
+      - name: Verify sampling vectors
+        run: python verify_sampling.py
+
+      - name: Verify discrete-distribution vectors
+        run: python verify_discrete.py
+
+      - name: Verify extended-distribution vectors
+        run: python verify_extended.py
