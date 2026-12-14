@@ -24,6 +24,7 @@ mod generator;
 mod integers;
 mod math;
 mod pcg64;
+mod sampling;
 mod seed_sequence;
 mod ziggurat_constants;
 
@@ -32,4 +33,8 @@ pub use continuous::{ScaleError, UniformError};
 pub use generator::Generator;
 pub use integers::{BoundedError, Integer, IntegerError};
 pub use pcg64::PCG64;
+pub use sampling::{
+    sample_count_from_dims, validate_probabilities, validate_probabilities_with_ndim,
+    Choice2dGeometry, ChoiceOptions, ChoiceScratch, ProbabilityPrecision, SamplingError,
+};
 pub use seed_sequence::{SeedError, SeedSequence};

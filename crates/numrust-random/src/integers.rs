@@ -93,7 +93,7 @@ impl_integer!(i32, u32, 32, i32::MIN as i128, i32::MAX as i128);
 impl_integer!(i64, u64, 64, i64::MIN as i128, i64::MAX as i128);
 
 #[inline]
-fn gen_mask(max: u64) -> u64 {
+pub(crate) fn gen_mask(max: u64) -> u64 {
     let mut mask = max;
     mask |= mask >> 1;
     mask |= mask >> 2;
