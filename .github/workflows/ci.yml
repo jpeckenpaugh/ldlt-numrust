@@ -163,3 +163,9 @@ jobs:
 
       - name: Verify extended-distribution vectors
         run: python verify_extended.py
+
+      - name: Verify bit-generator vectors
+        run: python verify_bitgenerators.py
+
+      - name: Verify legacy RandomState vectors
+        run: python verify_legacy.py
