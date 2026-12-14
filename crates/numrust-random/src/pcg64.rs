@@ -13,6 +13,7 @@
 //! `initseq = s2 << 64 | s3`, then `initseq` is doubled and set odd, and the
 //! standard PCG `srandom` two-step initialization is applied.
 
+use crate::bit_generator::BitGenerator;
 use crate::seed_sequence::SeedSequence;
 
 /// PCG64 default 128-bit LCG multiplier:
@@ -162,5 +163,32 @@ impl PCG64 {
         self.state = acc_mult.wrapping_mul(self.state).wrapping_add(acc_plus);
         self.has_uint32 = false;
         self.uinteger = 0;
+    }
+}
+
+impl BitGenerator for PCG64 {
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        PCG64::next_u64(self)
+    }
+
+    #[inline]
+    fn next_u32(&mut self) -> u32 {
+        PCG64::next_u32(self)
+    }
+
+    #[inline]
+    fn has_uint32(&self) -> bool {
+        PCG64::has_uint32(self)
+    }
+
+    #[inline]
+    fn uinteger(&self) -> u32 {
+        PCG64::uinteger(self)
+    }
+
+    #[inline]
+    fn advance(&mut self, delta: u128) {
+        PCG64::advance(self, delta)
     }
 }

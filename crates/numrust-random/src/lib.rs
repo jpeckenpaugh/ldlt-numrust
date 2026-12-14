@@ -1,22 +1,30 @@
-//! `no_std` port of NumPy's `SeedSequence` and `PCG64` bit generator.
+//! `no_std` port of NumPy's `SeedSequence`, `PCG64` bit generator, and
+//! `Generator` bounded integer sampling.
 //!
 //! The crate uses only `core`: no allocator, no `std`, no external crates,
 //! and no `unsafe` code.
 //!
-//! The algorithms match NumPy 2.x:
+//! References are NumPy 2.5.5:
 //!
 //! * `SeedSequence` follows `numpy/random/bit_generator.pyx` (O'Neill's
 //!   `seed_seq` alternative, with NumPy's constants and mixing order).
 //! * `PCG64` follows `numpy/random/src/pcg64/pcg64.{h,c}`: PCG XSL RR 128/64
 //!   with NumPy's 128-bit multiplier and seeding procedure.
+//! * Bounded integers follow `numpy/random/src/distributions/distributions.c`
+//!   (`random_bounded_*`), `numpy/random/_bounded_integers.pyx.in`, and
+//!   `numpy/random/_generator.pyx`.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod bit_generator;
+mod generator;
 mod integers;
 mod pcg64;
 mod seed_sequence;
 
-pub use integers::BoundedError;
+pub use bit_generator::BitGenerator;
+pub use generator::Generator;
+pub use integers::{BoundedError, Integer, IntegerError};
 pub use pcg64::PCG64;
 pub use seed_sequence::{SeedError, SeedSequence};
