@@ -28,5 +28,6 @@
 
 #[cfg(feature = "random")]
 pub use numrust_random::{
-    BitGenerator, BoundedError, Generator, Integer, IntegerError, SeedError, SeedSequence, PCG64,
+    BitGenerator, BoundedError, Generator, Integer, IntegerError, ScaleError, SeedError,
+    SeedSequence, UniformError, PCG64,
 };

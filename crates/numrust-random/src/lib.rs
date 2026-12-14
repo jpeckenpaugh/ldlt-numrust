@@ -18,12 +18,17 @@
 #![forbid(unsafe_code)]
 
 mod bit_generator;
+mod continuous;
+mod fma;
 mod generator;
 mod integers;
+mod math;
 mod pcg64;
 mod seed_sequence;
+mod ziggurat_constants;
 
 pub use bit_generator::BitGenerator;
+pub use continuous::{ScaleError, UniformError};
 pub use generator::Generator;
 pub use integers::{BoundedError, Integer, IntegerError};
 pub use pcg64::PCG64;
