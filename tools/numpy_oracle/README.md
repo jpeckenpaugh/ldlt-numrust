@@ -45,6 +45,10 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/DISCRETE.md` | Human-readable discrete-distribution coverage, arithmetic-exact vs libm-dependent branch notes, and edge/error contract summary (not part of the checksummed manifest) |
 | `vectors/extended.json` | `Generator` extended distributions with `PCG64`: `standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, plus `multinomial`, `dirichlet`, `multivariate_normal` (branch/parameter grids, output shapes/order, exact values/float hex, final PCG64 cache+128-bit state, and exact error contracts) |
 | `vectors/EXTENDED.md` | Human-readable extended-distribution coverage, branch/algorithm notes, libm/FMA/LAPACK exactness caveats, multivariate shape/axis ordering, and error contract summary (not part of the checksummed manifest) |
+| `vectors/bitgenerators.json` | All built-in bit generators (`MT19937`, `Philox`, `SFC64`, `PCG64DXSM`, `PCG64`): constructor seeding from ints `0,1,42,2**63-1,2**64-1,2**128-1`, int sequences and `SeedSequence(42)`; exact constructor acceptance/error contracts; normalized state dictionaries after seeding, raw streams, Generator draws, mixed 32-bit-cache sequences, state restore roundtrips, and advance support/behavior (with full MT19937 keys and Philox counter/key/buffer layouts); `Generator.random` float64/float32 and `Generator.integers` across seeds, sizes, dtypes, full-range 32/64-bit bounds, and independent raw-word float mirrors |
+| `vectors/BITGENERATORS.md` | Human-readable bit-generator coverage, state layouts, 32-bit cache semantics, algorithms/reference files, advance support, and exactness caveats (not part of the checksummed manifest) |
+| `vectors/legacy.json` | Legacy `RandomState` (MT19937-based): integer constructor seeds `0,1,42,1234` with full `get_state()` keys/pos/has_gauss/cached_gaussian; constructor error contracts including unsupported `SeedSequence`; `randint` across all 8 integer dtypes/bounds, `random`/`random_sample`, `rand`, `random_integers`, `choice`, `permutation`, `shuffle`, `bytes`, `normal`/`standard_normal` with cached-Gaussian sequences, `gamma`, `poisson`, mixed sequential calls, and full-key state snapshots including MT19937 key twist |
+| `vectors/LEGACY.md` | Human-readable legacy `RandomState` coverage, seeding/state tuple layout, legacy algorithms/reference files, cached-Gaussian details, and libm/exactness caveats (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator script's SHA-256, and the SHA-256/size of every vector
@@ -220,6 +224,57 @@ Coverage highlights:
 See `vectors/EXTENDED.md` for per-section coverage counts and detailed
 algorithms/caveats.
 
+For `bitgenerators.json`, every built-in generator (`MT19937`, `Philox`,
+`SFC64`, `PCG64DXSM`, and existing `PCG64`) is covered under direct
+`BitGen(seed)`, `Generator(BitGen(seed))`, and state inspection:
+
+- Constructor seeding forms: ints `0, 1, 42, 2**63-1, 2**64-1, 2**128-1`,
+  sequence `[1, 2, 3]`, and `SeedSequence(42)` all succeed in NumPy 2.5.5;
+  extra accepted forms (`[1, 2**64]`, `[]`, `uint64` ndarray, `seed=None`)
+  and exact errors for negative int (`ValueError: expected non-negative
+  integer`), float/string (`TypeError: SeedSequence expects int or sequence
+  of ints for entropy not ...`) are recorded. State layouts: MT19937
+  `key[624]+pos` (no cache fields); Philox `counter[4]/key[2]` plus
+  `buffer[4]/buffer_pos/has_uint32/uinteger`; SFC64 `state[4]` plus cache;
+  PCG64/PCG64DXSM 128-bit `state`/`inc` (hex) plus cache.
+- Raw streams: `random_raw(8)` for seeds `0,1,42,1234` with full final
+  states; raw widths are 32-bit for MT19937 and 64-bit for the others.
+- `Generator.random` float64/float32 across sizes `0,1,2,3,5,7,16,100` and
+  scalars, `Generator.integers` across signed/unsigned dtypes, `2**32`/`2**64`
+  full-range bounds, sizes `0..16` and scalars, plus mixed sequential calls
+  exercising 32-bit cache persistence (low word first, high word cached in
+  `uinteger`). MT19937 `next_double` uses the legacy split 53-bit formula
+  `((w0 >> 5)*67108864 + (w1 >> 6))/2**53`; the 64-bit generators use
+  `next_u64 >> 11`. All outputs are exact integer/float-bit arithmetic.
+- State restore roundtrips verify `bg.state = saved`; `advance(delta)` is
+  supported only by `Philox`, `PCG64`, and `PCG64DXSM` (deltas `0,1,7,
+  2**64, 2**128-1, -1`, plus post-draw cases; Philox advance clears its
+  buffer), while `MT19937`/`SFC64` raise exact `AttributeError` contracts.
+
+For `legacy.json`, all cases use legacy `np.random.RandomState(seed)` with
+seeds `0,1,42,1234` (not `Generator`):
+
+- Constructors: integer seeds `0..2**32-1` via legacy `init_genrand` with
+  full 624-word key/pos/has_gauss/cached_gaussian; exact errors for seeds
+  `>= 2**32`, negative, float, string, empty sequence, `uint64` ndarray, and
+  unsupported `SeedSequence(42)`. Sequence seeding uses legacy
+  `init_by_array`; `RandomState` is not `SeedSequence`-seeded in 2.5.5.
+- Method coverage: `randint` across all 8 integer dtypes plus bounds/scalars;
+  `random`/`random_sample` alias; `rand` shapes; `random_integers`
+  (inclusive high, deprecated); `choice` scalar/array/weighted replace modes;
+  `permutation` int ranges/1D/2D arrays; `shuffle` in-place 1D/2D; `bytes`
+  lengths `0..100`; `normal`/`standard_normal` standard/shifted/zero-scale
+  grids plus sequential scalar calls showing `has_gauss` toggling and
+  `cached_gaussian` reuse/reset; `gamma` and `poisson` representative grids;
+  mixed sequential calls; and full-key state snapshots including the
+  `random(1000)` MT19937 twist.
+- Exactness caveats: MT19937/randint/index shuffles/bytes and exact
+  IEEE uniforms are cross-platform exact; legacy `normal`/`standard_normal`
+  use Marsaglia polar Gaussians (Box-Muller-family) with cached Gaussian and
+  platform libm `sqrt`/`log`; `gamma`/`poisson` also call libm. Use the
+  same-platform oracle or documented ULP/tolerance bounds where libm
+  contributes. See `vectors/LEGACY.md`.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -287,4 +342,23 @@ exact error contracts):
 
 ```sh
 .venv/bin/python verify_extended.py
+```
+
+Verify the bit-generator family vectors against the pinned Python/NumPy
+oracle (all constructor seeding states/contracts, raw streams and state
+normalization, `Generator.random`/`integers` reproduction plus independent
+raw-word float mirrors, mixed 32-bit-cache sequences, state restore
+roundtrips, advance cases, and BITGENERATORS.md sync):
+
+```sh
+.venv/bin/python verify_bitgenerators.py
+```
+
+Verify the legacy `RandomState` vectors against the pinned Python/NumPy
+oracle (constructor full states and error contracts, all method sections,
+sequential normal cache toggling, mixed sequential calls, full-key state
+snapshots, and LEGACY.md sync):
+
+```sh
+.venv/bin/python verify_legacy.py
 ```

@@ -18,6 +18,7 @@ import json
 import math
 import platform
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -6086,6 +6087,1809 @@ def render_extended_summary(obj: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Bit-generator family vectors (MT19937, Philox, SFC64, PCG64DXSM, PCG64)
+# ---------------------------------------------------------------------------
+
+BITGEN_NAMES = ["MT19937", "Philox", "SFC64", "PCG64DXSM", "PCG64"]
+BITGEN_SEEDS = [0, 1, 42, 1234]
+BITGEN_RAW_COUNT = 8
+BITGEN_GENERATOR_SIZES = [0, 1, 2, 3, 5, 7, 16, 100]
+
+# Successful constructor seeding forms recorded with full post-seed state.
+BITGEN_SEEDING_FORMS = [
+    ("int_0", "int", 0),
+    ("int_1", "int", 1),
+    ("int_42", "int", 42),
+    ("int_2p63_m1", "int", (1 << 63) - 1),
+    ("int_2p64_m1", "int", (1 << 64) - 1),
+    ("int_2p128_m1", "int", (1 << 128) - 1),
+    ("sequence_1_2_3", "sequence", [1, 2, 3]),
+    ("seed_sequence_42", "seed_sequence", 42),
+]
+
+BITGEN_INTEGER_CONFIGS = [
+    {
+        "label": "int64_0_100",
+        "low": 0,
+        "high": 100,
+        "dtype": "int64",
+        "sizes": [0, 1, 2, 5, 16],
+    },
+    {
+        "label": "int32_neg10_10",
+        "low": -10,
+        "high": 10,
+        "dtype": "int32",
+        "sizes": [0, 1, 2, 5, 16],
+    },
+    {
+        "label": "uint64_full_u32",
+        "low": 0,
+        "high": 1 << 32,
+        "dtype": "uint64",
+        "sizes": [0, 1, 5, 16],
+    },
+    {
+        "label": "uint64_full_u64",
+        "low": 0,
+        "high": 1 << 64,
+        "dtype": "uint64",
+        "sizes": [1, 2, 5, 16],
+    },
+    {
+        "label": "uint8_0_256",
+        "low": 0,
+        "high": 256,
+        "dtype": "uint8",
+        "sizes": [0, 1, 5, 16],
+    },
+    {
+        "label": "uint16_0_65536",
+        "low": 0,
+        "high": 65536,
+        "dtype": "uint16",
+        "sizes": [1, 5, 16],
+    },
+]
+
+BITGEN_CACHE_CALL_SPECS = [
+    {"label": "raw1", "method": "random_raw", "count": 1},
+    {"label": "f32_2", "method": "random_float32", "size": 2},
+    {
+        "label": "u8_5",
+        "method": "integers",
+        "low": 0,
+        "high": 256,
+        "dtype": "uint8",
+        "size": 5,
+    },
+    {"label": "f64_2", "method": "random_float64", "size": 2},
+    {
+        "label": "u64_u32_3",
+        "method": "integers",
+        "low": 0,
+        "high": 1 << 32,
+        "dtype": "uint64",
+        "size": 3,
+    },
+    {"label": "bytes6", "method": "bytes", "length": 6},
+    {"label": "raw1_again", "method": "random_raw", "count": 1},
+]
+
+BITGEN_ADVANCE_DELTAS = [
+    0,
+    1,
+    7,
+    1 << 64,
+    (1 << 128) - 1,
+    -1,
+]
+
+
+def _bitgen_class(name: str):
+    return getattr(np.random, name)
+
+
+def _bitgen_normalize_state(bg) -> dict:
+    """Normalize a NumPy bit-generator `.state` dictionary to JSON fields."""
+    raw = bg.state
+    name = raw["bit_generator"]
+    inner = raw["state"]
+    if name == "MT19937":
+        return {
+            "bit_generator": name,
+            "key_u32": [int(x) for x in inner["key"]],
+            "pos": int(inner["pos"]),
+        }
+    if name == "Philox":
+        return {
+            "bit_generator": name,
+            "counter_u64": [int(x) for x in inner["counter"]],
+            "key_u64": [int(x) for x in inner["key"]],
+            "buffer_u64": [int(x) for x in raw["buffer"]],
+            "buffer_pos": int(raw["buffer_pos"]),
+            "has_uint32": int(raw["has_uint32"]),
+            "uinteger": int(raw["uinteger"]),
+        }
+    if name == "SFC64":
+        return {
+            "bit_generator": name,
+            "state_u64": [int(x) for x in inner["state"]],
+            "has_uint32": int(raw["has_uint32"]),
+            "uinteger": int(raw["uinteger"]),
+        }
+    if name in ("PCG64", "PCG64DXSM"):
+        return {
+            "bit_generator": name,
+            "state_hex": hex32(int(inner["state"])),
+            "inc_hex": hex32(int(inner["inc"])),
+            "has_uint32": int(raw["has_uint32"]),
+            "uinteger": int(raw["uinteger"]),
+        }
+    raise AssertionError(f"unexpected bit generator {name!r}")
+
+
+def _bitgen_compact_state(bg) -> dict:
+    """Compact final state for high-volume cases.
+
+    MT19937's 624-word key is omitted here (it is unchanged for short draws and
+    captured in full in the seeding, raw-stream, state-after-draw, and advance
+    sections); all other generator states are small and stored in full.
+    """
+    state = _bitgen_normalize_state(bg)
+    if state["bit_generator"] == "MT19937":
+        return {"bit_generator": "MT19937", "pos": state["pos"]}
+    return state
+
+
+def _bitgen_seed_record(name: str, label: str, kind: str, value) -> dict:
+    cls = _bitgen_class(name)
+    if kind == "int":
+        bg = cls(int(value))
+    elif kind == "sequence":
+        bg = cls(list(value))
+    elif kind == "seed_sequence":
+        bg = cls(np.random.SeedSequence(int(value)))
+    else:
+        raise AssertionError(kind)
+    rec = {
+        "label": f"{name}_{label}",
+        "bit_generator": name,
+        "input_kind": kind,
+    }
+    if kind == "int":
+        rec["seed_dec"] = str(value)
+    elif kind == "sequence":
+        rec["sequence"] = [int(x) for x in value]
+    else:
+        rec["seed_sequence_seed_u64"] = int(value)
+    rec["state"] = _bitgen_normalize_state(bg)
+    return rec
+
+
+def _bitgen_construct_from_record(cls, rec: dict):
+    kind = rec["input_kind"]
+    if kind == "int":
+        return cls(int(rec["seed_dec"]))
+    if kind == "sequence":
+        return cls(list(rec["sequence"]))
+    if kind == "seed_sequence":
+        return cls(np.random.SeedSequence(int(rec["seed_sequence_seed_u64"])))
+    raise AssertionError(kind)
+
+
+def _bitgen_run_draw_kind(kind: str, bg) -> dict:
+    rng = np.random.Generator(bg)
+    if kind == "random_raw_3":
+        vals = [int(x) for x in bg.random_raw(3)]
+        return {
+            "output_kind": "raw_hex",
+            "raw_width_bits": 32 if bg.__class__.__name__ == "MT19937" else 64,
+            "values_hex": [f"0x{v:016x}" for v in vals],
+        }
+    if kind == "random_float64_5":
+        out = rng.random(5, dtype=np.float64)
+        return {
+            "output_kind": "float_hex",
+            "values_hex": _values_hex(out, "float64"),
+        }
+    if kind == "random_float32_5":
+        out = rng.random(5, dtype=np.float32)
+        return {
+            "output_kind": "float_hex",
+            "values_hex": _values_hex(out, "float32"),
+        }
+    if kind == "integers_int64_5":
+        out = rng.integers(0, 100, size=5, dtype=np.int64)
+        return {
+            "output_kind": "integers",
+            "values": [int(x) for x in np.asarray(out).reshape(-1)],
+        }
+    if kind == "integers_uint64_full_5":
+        out = rng.integers(0, 1 << 64, size=5, dtype=np.uint64)
+        return {
+            "output_kind": "integers",
+            "values": [int(x) for x in np.asarray(out).reshape(-1)],
+        }
+    if kind == "bytes_7":
+        data = rng.bytes(7)
+        return {"output_kind": "bytes", "hex": data.hex()}
+    raise AssertionError(kind)
+
+
+def _bitgen_run_cache_call(bg, rng, spec: dict) -> dict:
+    method = spec["method"]
+    if method == "random_raw":
+        vals = [int(x) for x in bg.random_raw(spec["count"])]
+        return {
+            "output_kind": "raw_hex",
+            "raw_width_bits": 32 if bg.__class__.__name__ == "MT19937" else 64,
+            "values_hex": [f"0x{v:016x}" for v in vals],
+        }
+    if method == "random_float32":
+        out = rng.random(spec["size"], dtype=np.float32)
+        return {
+            "output_kind": "float_hex",
+            "values_hex": _values_hex(out, "float32"),
+        }
+    if method == "random_float64":
+        out = rng.random(spec["size"], dtype=np.float64)
+        return {
+            "output_kind": "float_hex",
+            "values_hex": _values_hex(out, "float64"),
+        }
+    if method == "integers":
+        out = rng.integers(
+            spec["low"],
+            spec["high"],
+            size=spec["size"],
+            dtype=getattr(np, spec["dtype"]),
+        )
+        return {
+            "output_kind": "integers",
+            "values": [int(x) for x in np.asarray(out).reshape(-1)],
+        }
+    if method == "bytes":
+        return {"output_kind": "bytes", "hex": rng.bytes(spec["length"]).hex()}
+    raise AssertionError(method)
+
+
+def _bitgen_constructor_acceptance() -> dict:
+    extra_cases = [
+        ("sequence_big", "sequence_big", [1, 1 << 64]),
+        ("sequence_empty", "sequence_empty", []),
+        ("numpy_uint64_array", "numpy_uint64_array", [1, 2, 3]),
+        ("none_os_entropy", "none", None),
+    ]
+    extra = []
+    for label, kind, value in extra_cases:
+        accepted = {}
+        errors = {}
+        for name in BITGEN_NAMES:
+            cls = _bitgen_class(name)
+            try:
+                if kind == "sequence_big":
+                    cls([1, 1 << 64])
+                elif kind == "sequence_empty":
+                    cls([])
+                elif kind == "numpy_uint64_array":
+                    cls(np.array([1, 2, 3], dtype=np.uint64))
+                else:
+                    cls(None)
+            except Exception as exc:  # noqa: BLE001 - record exact NumPy result
+                accepted[name] = False
+                errors[name] = {
+                    "exception": type(exc).__name__,
+                    "message": str(exc),
+                }
+            else:
+                accepted[name] = True
+        entry = {"label": label, "kind": kind, "accepted": accepted}
+        if errors:
+            entry["errors"] = errors
+        extra.append(entry)
+
+    error_cases = []
+    error_inputs = [
+        ("negative_int", -1, "-1"),
+        ("float", 1.5, "1.5"),
+        ("string", "42", '"42"'),
+    ]
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        for label, arg, repr_text in error_inputs:
+            try:
+                cls(arg)
+            except Exception as exc:  # noqa: BLE001 - record exact NumPy error
+                error_cases.append(
+                    {
+                        "label": f"{name}_{label}",
+                        "bit_generator": name,
+                        "input_label": label,
+                        "input_repr": repr_text,
+                        "expected_exception": type(exc).__name__,
+                        "expected_message": str(exc),
+                    }
+                )
+            else:
+                raise AssertionError(
+                    f"expected {name}({repr_text}) to fail"
+                )
+    return {
+        "accepted_note": (
+            "All five built-in generators accept non-negative Python ints "
+            "(arbitrary precision, including 2**128-1), sequences of ints, "
+            "SeedSequence objects, uint64 numpy arrays of ints, empty "
+            "sequences, and seed=None (OS entropy; non-deterministic, not "
+            "vectorized). Negative ints, floats, and strings fail with the "
+            "recorded exact errors."
+        ),
+        "extra_form_acceptance": extra,
+        "error_cases": error_cases,
+    }
+
+
+def gen_bitgenerator_vectors() -> tuple[dict, dict]:
+    seeding = []
+    for name in BITGEN_NAMES:
+        for label, kind, value in BITGEN_SEEDING_FORMS:
+            seeding.append(_bitgen_seed_record(name, label, kind, value))
+
+    raw_streams = []
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        for seed in BITGEN_SEEDS:
+            bg = cls(seed)
+            vals = [int(x) for x in bg.random_raw(BITGEN_RAW_COUNT)]
+            raw_streams.append(
+                {
+                    "label": f"{name}_seed{seed}",
+                    "bit_generator": name,
+                    "seed_u64": seed,
+                    "count": BITGEN_RAW_COUNT,
+                    "raw_width_bits": 32 if name == "MT19937" else 64,
+                    "raw_hex": [f"0x{v:016x}" for v in vals],
+                    "final_state": _bitgen_normalize_state(bg),
+                }
+            )
+
+    state_after_draws = []
+    draw_kinds = [
+        "random_raw_3",
+        "random_float64_5",
+        "random_float32_5",
+        "integers_int64_5",
+        "integers_uint64_full_5",
+        "bytes_7",
+    ]
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        for seed in [0, 42]:
+            for kind in draw_kinds:
+                bg = cls(seed)
+                payload = _bitgen_run_draw_kind(kind, bg)
+                case = {
+                    "label": f"{name}_seed{seed}_{kind}",
+                    "bit_generator": name,
+                    "seed_u64": seed,
+                    "draw_kind": kind,
+                }
+                case.update(payload)
+                case["final_state"] = _bitgen_normalize_state(bg)
+                state_after_draws.append(case)
+
+    random_float64 = []
+    random_float32 = []
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        for seed in BITGEN_SEEDS:
+            for size in BITGEN_GENERATOR_SIZES:
+                bg = cls(seed)
+                rng = np.random.Generator(bg)
+                out = rng.random(size=size, dtype=np.float64)
+                random_float64.append(
+                    {
+                        "label": f"{name}_seed{seed}_size{size}",
+                        "bit_generator": name,
+                        "seed_u64": seed,
+                        "size": size,
+                        "values_hex": _values_hex(out, "float64"),
+                        "final_state": _bitgen_compact_state(bg),
+                    }
+                )
+                bg = cls(seed)
+                rng = np.random.Generator(bg)
+                out = rng.random(size=size, dtype=np.float32)
+                random_float32.append(
+                    {
+                        "label": f"{name}_seed{seed}_size{size}",
+                        "bit_generator": name,
+                        "seed_u64": seed,
+                        "size": size,
+                        "values_hex": _values_hex(out, "float32"),
+                        "final_state": _bitgen_compact_state(bg),
+                    }
+                )
+        for seed in (0, 42):
+            bg = cls(seed)
+            rng = np.random.Generator(bg)
+            out = rng.random(size=None, dtype=np.float64)
+            random_float64.append(
+                {
+                    "label": f"{name}_seed{seed}_scalar",
+                    "bit_generator": name,
+                    "seed_u64": seed,
+                    "size": None,
+                    "values_hex": _values_hex(out, "float64"),
+                    "final_state": _bitgen_compact_state(bg),
+                }
+            )
+            bg = cls(seed)
+            rng = np.random.Generator(bg)
+            out = rng.random(size=None, dtype=np.float32)
+            random_float32.append(
+                {
+                    "label": f"{name}_seed{seed}_scalar",
+                    "bit_generator": name,
+                    "seed_u64": seed,
+                    "size": None,
+                    "values_hex": _values_hex(out, "float32"),
+                    "final_state": _bitgen_compact_state(bg),
+                }
+            )
+
+    integers_cases = []
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        for seed in BITGEN_SEEDS:
+            for cfg in BITGEN_INTEGER_CONFIGS:
+                for size in cfg["sizes"]:
+                    bg = cls(seed)
+                    rng = np.random.Generator(bg)
+                    out = rng.integers(
+                        cfg["low"],
+                        cfg["high"],
+                        size=size,
+                        dtype=getattr(np, cfg["dtype"]),
+                    )
+                    integers_cases.append(
+                        {
+                            "label": (
+                                f"{name}_seed{seed}_{cfg['label']}_size{size}"
+                            ),
+                            "bit_generator": name,
+                            "seed_u64": seed,
+                            "config": cfg["label"],
+                            "low_dec": str(cfg["low"]),
+                            "high_dec": str(cfg["high"]),
+                            "dtype": cfg["dtype"],
+                            "size": size,
+                            "values": [
+                                int(x) for x in np.asarray(out).reshape(-1)
+                            ],
+                            "final_state": _bitgen_compact_state(bg),
+                        }
+                    )
+        for seed in (0, 42):
+            bg = cls(seed)
+            rng = np.random.Generator(bg)
+            out = rng.integers(0, 100, size=None, dtype=np.int64)
+            integers_cases.append(
+                {
+                    "label": f"{name}_seed{seed}_int64_0_100_scalar",
+                    "bit_generator": name,
+                    "seed_u64": seed,
+                    "config": "int64_0_100",
+                    "low_dec": "0",
+                    "high_dec": "100",
+                    "dtype": "int64",
+                    "size": None,
+                    "values": [int(out)],
+                    "final_state": _bitgen_compact_state(bg),
+                }
+            )
+
+    cache_sequences = []
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        for seed in [42]:
+            bg = cls(seed)
+            rng = np.random.Generator(bg)
+            calls = []
+            for spec in BITGEN_CACHE_CALL_SPECS:
+                call = _bitgen_run_cache_call(bg, rng, spec)
+                call["label"] = spec["label"]
+                call["call"] = {
+                    k: v for k, v in spec.items() if k != "label"
+                }
+                call["final_state"] = _bitgen_normalize_state(bg)
+                calls.append(call)
+            cache_sequences.append(
+                {
+                    "label": f"{name}_seed{seed}_mixed_cache_sequence",
+                    "bit_generator": name,
+                    "seed_u64": seed,
+                    "calls": calls,
+                }
+            )
+
+    state_roundtrip = []
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        bg = cls(42)
+        saved = bg.state
+        first = [int(x) for x in bg.random_raw(3)]
+        bg.state = saved
+        restored = [int(x) for x in bg.random_raw(3)]
+        state_roundtrip.append(
+            {
+                "label": f"{name}_seed42_restore_after_3_raw",
+                "bit_generator": name,
+                "seed_u64": 42,
+                "raw_first_hex": [f"0x{v:016x}" for v in first],
+                "raw_after_restore_hex": [
+                    f"0x{v:016x}" for v in restored
+                ],
+                "roundtrip_equal": first == restored,
+            }
+        )
+        if first != restored:
+            raise AssertionError(f"{name} state restore roundtrip failed")
+
+    advance_support = {}
+    advance_errors = {}
+    advance_cases = []
+    for name in BITGEN_NAMES:
+        cls = _bitgen_class(name)
+        bg = cls(42)
+        supported = hasattr(bg, "advance")
+        advance_support[name] = supported
+        if not supported:
+            try:
+                bg.advance(1)
+            except Exception as exc:  # noqa: BLE001 - record exact error
+                advance_errors[name] = {
+                    "expected_exception": type(exc).__name__,
+                    "expected_message": str(exc),
+                }
+            else:
+                raise AssertionError(f"{name}.advance unexpectedly succeeded")
+            continue
+        for pre_draws in (0, 5):
+            deltas = BITGEN_ADVANCE_DELTAS if pre_draws == 0 else [1]
+            for delta in deltas:
+                bg = cls(42)
+                if pre_draws:
+                    bg.random_raw(pre_draws)
+                bg.advance(delta)
+                state_after_advance = _bitgen_normalize_state(bg)
+                raw = [int(x) for x in bg.random_raw(2)]
+                advance_cases.append(
+                    {
+                        "label": (
+                            f"{name}_seed42_pre{pre_draws}_delta{delta}"
+                        ),
+                        "bit_generator": name,
+                        "seed_u64": 42,
+                        "pre_draws": pre_draws,
+                        "advance_dec": str(delta),
+                        "state_after_advance": state_after_advance,
+                        "raw_hex": [f"0x{v:016x}" for v in raw],
+                        "final_state": _bitgen_normalize_state(bg),
+                    }
+                )
+
+    coverage = {
+        "seeding": len(seeding),
+        "raw_streams": len(raw_streams),
+        "state_after_draws": len(state_after_draws),
+        "random_float64": len(random_float64),
+        "random_float32": len(random_float32),
+        "integers": len(integers_cases),
+        "cache_sequences": len(cache_sequences),
+        "state_roundtrip": len(state_roundtrip),
+        "advance_cases": len(advance_cases),
+    }
+    obj = {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "NumPy 2.5.5 bit-generator vectors for MT19937, Philox, SFC64, "
+            "PCG64DXSM, and PCG64: constructor seeding forms and exact errors, "
+            "normalized state dictionaries after seeding/draws/advance, raw "
+            "streams, Generator.random float64/float32, Generator.integers "
+            "across integer dtypes/bounds/32-bit and 64-bit paths, mixed "
+            "32-bit-cache sequences, state restore roundtrips, and advance "
+            "support/behavior."
+        ),
+        "bit_generators": BITGEN_NAMES,
+        "constructor_acceptance": _bitgen_constructor_acceptance(),
+        "seeding": seeding,
+        "raw_streams": raw_streams,
+        "state_after_draws": state_after_draws,
+        "generator_outputs": {
+            "random_float64": random_float64,
+            "random_float32": random_float32,
+            "integers": integers_cases,
+        },
+        "cache_sequences": cache_sequences,
+        "state_roundtrip": state_roundtrip,
+        "advance": {
+            "supported": advance_support,
+            "unsupported_errors": advance_errors,
+            "cases": advance_cases,
+        },
+        "coverage": coverage,
+    }
+    return obj, coverage
+
+
+def render_bitgenerator_summary(obj: dict) -> str:
+    lines = [
+        "# Built-in bit-generator oracle vectors",
+        "",
+        f"Generated by `generate_vectors.py` against NumPy {obj['numpy_version']}.",
+        "Source data: `vectors/bitgenerators.json` (schema version "
+        f"{obj['schema_version']}).",
+        "",
+        "Covered generators: "
+        + ", ".join(f"`{name}`" for name in obj["bit_generators"])
+        + ".",
+        "",
+        "## Coverage",
+        "",
+        "| Section | Records |",
+        "|---|---:|",
+    ]
+    for name, count in obj["coverage"].items():
+        lines.append(f"| `{name}` | {count} |")
+    error_count = len(obj["constructor_acceptance"]["error_cases"])
+    lines += [
+        f"| `constructor_error_cases` | {error_count} |",
+        "",
+        "Seeding covers ints `0`, `1`, `42`, `2**63-1`, `2**64-1`, "
+        "`2**128-1`, sequence `[1, 2, 3]`, and `SeedSequence(42)` for every "
+        "generator with full post-seed state. Raw streams cover seeds "
+        "`0, 1, 42, 1234` with eight outputs each; `Generator.random` "
+        "float64/float32 and `Generator.integers` cover sizes `0..100` "
+        "(including scalar `size=None`), signed/unsigned dtypes, full-range "
+        "`2**32`/`2**64` bounds, and mixed cache sequences.",
+        "",
+        "## Constructor acceptance (NumPy 2.5.5)",
+        "",
+        obj["constructor_acceptance"]["accepted_note"],
+        "",
+        "| Form | " + " | ".join(f"`{n}`" for n in obj["bit_generators"]) + " |",
+        "|---|" + "---|" * len(obj["bit_generators"]),
+    ]
+    for entry in obj["constructor_acceptance"]["extra_form_acceptance"]:
+        cells = [
+            "accepted"
+            if entry["accepted"][name]
+            else (
+                "ERR "
+                + entry["errors"][name]["exception"]
+            )
+            for name in obj["bit_generators"]
+        ]
+        lines.append(
+            f"| `{entry['label']}` | " + " | ".join(cells) + " |"
+        )
+    lines += [
+        "",
+        "Exact constructor error contracts:",
+        "",
+        "| Case | Exception | Message |",
+        "|---|---|---|",
+    ]
+    for err in obj["constructor_acceptance"]["error_cases"]:
+        lines.append(
+            f"| `{err['label']}` | `{err['expected_exception']}` | "
+            f"`{err['expected_message']}` |"
+        )
+
+    lines += [
+        "",
+        "## State layouts",
+        "",
+        "- `MT19937`: state keys `key` (624 x `uint32`, serialized as "
+        "`key_u32`) and `pos` (`0..623`). No `has_uint32`/`uinteger` cache "
+        "fields; `random_raw` yields 32-bit values (returned in a `uint64` "
+        "array), and `next_uint64` concatenates two consecutive words as "
+        "`(w0 << 32) | w1`. `next_double` uses the legacy 53-bit split "
+        "`((w0 >> 5) * 67108864.0 + (w1 >> 6)) / 2**53`, not `next_u64 >> 11`.",
+        "- `Philox`: state keys `counter` (4 x `uint64`), `key` (2 x `uint64`), "
+        "plus top-level `buffer` (4 x `uint64`), `buffer_pos` (`1..4`), "
+        "`has_uint32`, and `uinteger`. Each generated block increments the "
+        "128-bit counter; four buffered `uint64` words are consumed before the "
+        "next block (`buffer_pos == 4` means empty before the next draw).",
+        "- `PCG64DXSM`: state keys `state` and `inc` (both 128-bit unsigned, "
+        "serialized as fixed-width 32-hex-digit strings), plus `has_uint32` and "
+        "`uinteger`. `PCG64` has the same state layout and is retained alongside "
+        "the new generators for cross-generator coverage.",
+        "- `SFC64`: state key `state` (4 x `uint64`: `a`, `b`, `c`, counter), "
+        "plus `has_uint32` and `uinteger`. Counter starts at 13.",
+        "- For 64-bit generators with a 32-bit cache (`Philox`, `SFC64`, "
+        "`PCG64DXSM`, `PCG64`), `next_uint32` consumes the low 32 bits of the "
+        "next 64-bit word and caches the high 32 bits in `uinteger` with "
+        "`has_uint32=1`; the next `next_uint32` call returns the cache and sets "
+        "`has_uint32=0` (the stored `uinteger` field retains the last cached "
+        "value).",
+        "",
+        "## Algorithms and reference files (NumPy 2.5.5)",
+        "",
+        "- `MT19937`: `numpy/random/_mt19937.pyx`, "
+        "`numpy/random/src/mt19937/mt19937.c` (Mersenne Twister MT19937, "
+        "period 2**19937-1). Built-in `np.random.MT19937(seed)` seeds through "
+        "`SeedSequence`; legacy `RandomState(seed)` uses the separate direct "
+        "`init_genrand` seeding path documented in `LEGACY.md`.",
+        "- `Philox`: `numpy/random/_philox.pyx`, "
+        "`numpy/random/src/philox/philox.c` (Philox4x64-10 counter-based "
+        "generator with 128-bit counter and 128-bit key).",
+        "- `SFC64`: `numpy/random/_sfc64.pyx`, "
+        "`numpy/random/src/sfc64/sfc64.c` (Small Fast Chaotic x64). Output is "
+        "`tmp = a + b + counter` (mod 2**64), then counter increments, "
+        "`a = b ^ (b >> 11)`, `b = c + (c << 3)`, "
+        "`c = rotl(c, 24) + tmp`.",
+        "- `PCG64` / `PCG64DXSM`: `numpy/random/_pcg64.pyx`, "
+        "`numpy/random/src/pcg64/pcg64.c` / `pcg64.h`. `PCG64` uses the PCG-XSL-"
+        "RR-128/64 output function; `PCG64DXSM` uses the DXSM output function "
+        "with the same 128-bit state/increment layout.",
+        "",
+        "## Advance support",
+        "",
+        "| Generator | `advance` attribute | Notes |",
+        "|---|---|---|",
+    ]
+    for name in obj["bit_generators"]:
+        supported = obj["advance"]["supported"][name]
+        if supported:
+            note = (
+                "Supports `advance(delta)` for deltas `0, 1, 7, 2**64, "
+                "2**128-1, -1` (negative wraps mod 2**128); no error cases."
+            )
+        else:
+            note = obj["advance"]["unsupported_errors"][name][
+                "expected_message"
+            ]
+            note = f"Not supported: `AttributeError: {note}`"
+        lines.append(
+            f"| `{name}` | {'yes' if supported else 'no'} | {note} |"
+        )
+    lines += [
+        "",
+        "`Philox.advance(delta)` adds `delta` to the 128-bit counter and clears "
+        "the block buffer (`buffer` zeros, `buffer_pos=4`, cache fields reset). "
+        "`PCG64`/`PCG64DXSM` advance the 128-bit LCG state by `delta` steps. "
+        "`MT19937` and `SFC64` in NumPy 2.5.5 expose no `advance` method.",
+        "",
+        "## Exactness and tolerance caveats",
+        "",
+        "- `random_raw`, state fields, and `Generator.integers` integer outputs "
+        "are exact across platforms: bit-generator arithmetic is pure integer "
+        "operation (wrapping/uint64/uint128). MT19937 streams are pure integer "
+        "exact; Philox counter/key, SFC64 state update, and PCG state/increment "
+        "updates are likewise integer-exact.",
+        "- `Generator.random` float64/float32 arithmetic uses exact IEEE-754 "
+        "bit construction (`(u >> 11) * 2**-53` for the 64-bit generators; "
+        "`(u32 >> 8) * 2**-24` for float32; MT19937 uses the split 53-bit "
+        "`next_double` formula above). These are cross-platform exact on "
+        "IEEE-754 binary64/binary32 targets.",
+        "- `Generator.integers` values are exact across platforms for the "
+        "supported integer paths because Lemire/masked bounded sampling is "
+        "integer arithmetic plus rejection loops; the 32-bit cache state fields "
+        "are part of the oracle contract.",
+        "- No transcendental/libm functions are used by this vector file; all "
+        "recorded outputs are integer or exact float-bit construction.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Legacy RandomState vectors (MT19937-based)
+# ---------------------------------------------------------------------------
+
+LEGACY_SEEDS = [0, 1, 42, 1234]
+LEGACY_RANDINT_DTYPES = [
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+]
+LEGACY_RANDOM_SIZES = [0, 1, 2, 3, 5, 16, 100]
+LEGACY_BYTES_LENGTHS = [0, 1, 3, 4, 7, 8, 15, 16, 31, 100]
+LEGACY_PERMUTATION_NS = [0, 1, 2, 10, 100]
+
+
+def _legacy_state_full(rs: np.random.RandomState) -> dict:
+    kind, key, pos, has_gauss, cached = rs.get_state()
+    assert kind == "MT19937"
+    return {
+        "bit_generator": kind,
+        "key_u32": [int(x) for x in key],
+        "pos": int(pos),
+        "has_gauss": int(has_gauss),
+        "cached_gaussian_hex": _hex_float(float(cached)),
+    }
+
+
+def _legacy_state_compact(rs: np.random.RandomState) -> dict:
+    kind, _key, pos, has_gauss, cached = rs.get_state()
+    assert kind == "MT19937"
+    return {
+        "pos": int(pos),
+        "has_gauss": int(has_gauss),
+        "cached_gaussian_hex": _hex_float(float(cached)),
+    }
+
+
+def _legacy_apply_call(rs: np.random.RandomState, method: str, params: dict):
+    if method == "randint":
+        high = None if params["high"] is None else int(params["high"])
+        return rs.randint(
+            int(params["low"]),
+            high,
+            size=params["size"],
+            dtype=getattr(np, params["dtype"]),
+        )
+    if method in ("random", "random_sample"):
+        return getattr(rs, method)(size=params["size"])
+    if method == "rand":
+        shape = params["shape"]
+        return rs.rand() if shape is None else rs.rand(*shape)
+    if method == "random_integers":
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return rs.random_integers(
+                int(params["low"]),
+                int(params["high"]),
+                size=params["size"],
+            )
+    if method == "choice":
+        if params["a_kind"] == "scalar":
+            a = int(params["a"])
+        else:
+            a = np.array(
+                params["a_values"], dtype=getattr(np, params["a_dtype"])
+            )
+        p = params.get("p_hex")
+        if p is not None:
+            p = np.array([_from_hex_float(v) for v in p], dtype=np.float64)
+        return rs.choice(
+            a,
+            size=params["size"],
+            replace=params["replace"],
+            p=p,
+        )
+    if method == "permutation":
+        if "n" in params:
+            return rs.permutation(int(params["n"]))
+        arr = np.array(
+            params["input_values"], dtype=getattr(np, params["input_dtype"])
+        )
+        if params["input_shape"] is not None:
+            arr = arr.reshape(tuple(params["input_shape"]))
+        return rs.permutation(arr)
+    if method == "shuffle":
+        arr = np.array(
+            params["input_values"], dtype=getattr(np, params["input_dtype"])
+        )
+        if params["input_shape"] is not None:
+            arr = arr.reshape(tuple(params["input_shape"]))
+        ret = rs.shuffle(arr)
+        assert ret is None
+        return arr
+    if method == "bytes":
+        return rs.bytes(int(params["length"]))
+    if method == "normal":
+        return rs.normal(
+            _from_hex_float(params["loc_hex"]),
+            _from_hex_float(params["scale_hex"]),
+            size=params["size"],
+        )
+    if method == "standard_normal":
+        return rs.standard_normal(size=params["size"])
+    if method == "gamma":
+        return rs.gamma(
+            _from_hex_float(params["shape_hex"]),
+            _from_hex_float(params["scale_hex"]),
+            size=params["size"],
+        )
+    if method == "poisson":
+        return rs.poisson(
+            _from_hex_float(params["lam_hex"]), size=params["size"]
+        )
+    raise AssertionError(f"unknown legacy method {method!r}")
+
+
+def _legacy_serialize_output(method: str, out) -> dict:
+    if method == "bytes":
+        return {"output_kind": "bytes", "hex": out.hex()}
+    if method in ("normal", "standard_normal", "gamma", "random",
+                  "random_sample", "rand"):
+        arr = np.asarray(out)
+        return {
+            "output_kind": "float_hex",
+            "output_shape": list(arr.shape),
+            "values_hex": [_hex_float(float(v)) for v in arr.reshape(-1)],
+        }
+    arr = np.asarray(out)
+    if method == "poisson":
+        return {
+            "output_kind": "integers",
+            "output_shape": list(arr.shape),
+            "values": [int(v) for v in arr.reshape(-1)],
+        }
+    if arr.dtype.kind in ("i", "u"):
+        return {
+            "output_kind": "integers",
+            "output_shape": list(arr.shape),
+            "values": [int(v) for v in arr.reshape(-1)],
+        }
+    if arr.dtype.kind == "f":
+        return {
+            "output_kind": "float_hex",
+            "output_shape": list(arr.shape),
+            "values_hex": [_hex_float(float(v)) for v in arr.reshape(-1)],
+        }
+    raise AssertionError((method, arr.dtype))
+
+
+def _legacy_make_case(
+    seed: int,
+    method: str,
+    params: dict,
+    label: str,
+    extra: dict | None = None,
+) -> dict:
+    rs = np.random.RandomState(seed)
+    out = _legacy_apply_call(rs, method, params)
+    rec = {
+        "label": label,
+        "seed_u32": seed,
+        "method": method,
+        "params": params,
+    }
+    if extra:
+        rec.update(extra)
+    rec.update(_legacy_serialize_output(method, out))
+    rec["final_state"] = _legacy_state_compact(rs)
+    return rec
+
+
+def _gen_legacy_randint_cases() -> list[dict]:
+    cases = []
+    for dtype_name in LEGACY_RANDINT_DTYPES:
+        for seed in LEGACY_SEEDS:
+            params = {
+                "low": 0,
+                "high": 100,
+                "size": 5,
+                "dtype": dtype_name,
+            }
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "randint",
+                    params,
+                    f"dtype_{dtype_name}_seed{seed}_0_100_size5",
+                )
+            )
+    for dtype_name in ("int64", "int32"):
+        for seed in (0, 42):
+            for size in (0, 1, 2, 16):
+                params = {
+                    "low": 0,
+                    "high": 100,
+                    "size": size,
+                    "dtype": dtype_name,
+                }
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "randint",
+                        params,
+                        f"dtype_{dtype_name}_seed{seed}_0_100_size{size}",
+                    )
+                )
+            large_high = 1 << 32 if dtype_name == "int64" else 1 << 30
+            extra_params = [
+                ("high_none_100", {"low": 100, "high": None,
+                                   "size": 5, "dtype": dtype_name}),
+                ("negative", {"low": -10, "high": 10,
+                              "size": 5, "dtype": dtype_name}),
+                ("large", {"low": 0, "high": large_high,
+                           "size": 5, "dtype": dtype_name}),
+                ("scalar", {"low": 0, "high": 100,
+                            "size": None, "dtype": dtype_name}),
+            ]
+            for label, params in extra_params:
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "randint",
+                        params,
+                        f"dtype_{dtype_name}_seed{seed}_{label}",
+                    )
+                )
+    return cases
+
+
+def _gen_legacy_random_cases() -> list[dict]:
+    cases = []
+    for seed in LEGACY_SEEDS:
+        for size in LEGACY_RANDOM_SIZES:
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "random",
+                    {"size": size},
+                    f"seed{seed}_size{size}",
+                )
+            )
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "random",
+                {"size": None},
+                f"seed{seed}_scalar",
+            )
+        )
+    for seed in LEGACY_SEEDS:
+        for size in (0, 1, 5, 16):
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "random_sample",
+                    {"size": size},
+                    f"random_sample_seed{seed}_size{size}",
+                )
+            )
+    # Verify the alias agrees with random() for shared seeds/sizes.
+    for seed in LEGACY_SEEDS:
+        for size in (0, 1, 5, 16):
+            a = np.random.RandomState(seed).random(size=size)
+            b = np.random.RandomState(seed).random_sample(size=size)
+            if not np.array_equal(a, b):
+                raise AssertionError("RandomState.random != random_sample")
+    return cases
+
+
+def _gen_legacy_rand_cases() -> list[dict]:
+    cases = []
+    specs = [
+        ("scalar", None),
+        ("shape1", [1]),
+        ("shape5", [5]),
+        ("shape2x3", [2, 3]),
+    ]
+    for seed in LEGACY_SEEDS:
+        for label, shape in specs:
+            params = {"shape": shape}
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "rand",
+                    params,
+                    f"seed{seed}_{label}",
+                )
+            )
+    return cases
+
+
+def _gen_legacy_random_integers_cases() -> list[dict]:
+    cases = []
+    configs = [
+        (1, 5, [0, 1, 5, 16]),
+        (0, 1, [1, 5]),
+        (-3, 3, [1, 5]),
+    ]
+    for seed in LEGACY_SEEDS:
+        for low, high, sizes in configs:
+            for size in sizes:
+                params = {"low": low, "high": high, "size": size}
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "random_integers",
+                        params,
+                        f"seed{seed}_low{low}_high{high}_size{size}",
+                    )
+                )
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "random_integers",
+                {"low": 1, "high": 5, "size": None},
+                f"seed{seed}_low1_high5_scalar",
+            )
+        )
+    return cases
+
+
+def _gen_legacy_choice_cases() -> list[dict]:
+    cases = []
+    for seed in LEGACY_SEEDS:
+        for size, replace in [
+            (None, True),
+            (0, True),
+            (1, True),
+            (5, True),
+            (16, True),
+            (5, False),
+            (10, False),
+        ]:
+            params = {
+                "a_kind": "scalar",
+                "a": 10,
+                "size": size,
+                "replace": replace,
+                "p_hex": None,
+            }
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "choice",
+                    params,
+                    f"scalar_a10_seed{seed}_size{size}_replace{replace}",
+                )
+            )
+        weighted_p = [0.1, 0.2, 0.3, 0.1, 0.3]
+        for size, replace in [(5, True), (2, False)]:
+            params = {
+                "a_kind": "scalar",
+                "a": 5,
+                "size": size,
+                "replace": replace,
+                "p_hex": [_hex_float(v) for v in weighted_p],
+            }
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "choice",
+                    params,
+                    f"scalar_a5_weighted_seed{seed}_size{size}_replace{replace}",
+                )
+            )
+    for seed in (0, 42):
+        a_values = [10, 20, 30, 40, 50]
+        for replace in (True, False):
+            params = {
+                "a_kind": "array",
+                "a_values": a_values,
+                "a_dtype": "int64",
+                "size": 5,
+                "replace": replace,
+                "p_hex": None,
+            }
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "choice",
+                    params,
+                    f"array_unweighted_seed{seed}_replace{replace}",
+                )
+            )
+            params = {
+                "a_kind": "array",
+                "a_values": a_values,
+                "a_dtype": "int64",
+                "size": 5,
+                "replace": replace,
+                "p_hex": [
+                    _hex_float(v)
+                    for v in [0.1, 0.2, 0.3, 0.1, 0.3]
+                ],
+            }
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "choice",
+                    params,
+                    f"array_weighted_seed{seed}_replace{replace}",
+                )
+            )
+    return cases
+
+
+def _gen_legacy_permutation_cases() -> list[dict]:
+    cases = []
+    for seed in LEGACY_SEEDS:
+        for n in LEGACY_PERMUTATION_NS:
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "permutation",
+                    {"n": n},
+                    f"range_n{n}_seed{seed}",
+                )
+            )
+        input_values = [3 * i - 7 for i in range(10)]
+        params = {
+            "input_values": input_values,
+            "input_dtype": "int64",
+            "input_shape": None,
+        }
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "permutation",
+                params,
+                f"array1d_int64_seed{seed}",
+            )
+        )
+    for seed in (0, 42):
+        shape = [3, 4]
+        params = {
+            "input_values": list(range(12)),
+            "input_dtype": "int64",
+            "input_shape": shape,
+        }
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "permutation",
+                params,
+                f"array2d_3x4_seed{seed}",
+            )
+        )
+    return cases
+
+
+def _gen_legacy_shuffle_cases() -> list[dict]:
+    cases = []
+    for seed in LEGACY_SEEDS:
+        for n in (0, 1, 2, 10, 100):
+            input_values = [3 * i - 7 for i in range(n)]
+            params = {
+                "input_values": input_values,
+                "input_dtype": "int64",
+                "input_shape": [n] if n else [0],
+            }
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "shuffle",
+                    params,
+                    f"array1d_int64_n{n}_seed{seed}",
+                    extra={"input_before": list(input_values)},
+                )
+            )
+    for seed in (0, 42):
+        input_values = list(range(12))
+        params = {
+            "input_values": input_values,
+            "input_dtype": "int64",
+            "input_shape": [3, 4],
+        }
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "shuffle",
+                params,
+                f"array2d_3x4_seed{seed}",
+                extra={"input_before": list(input_values)},
+            )
+        )
+    return cases
+
+
+def _gen_legacy_bytes_cases() -> list[dict]:
+    cases = []
+    for seed in LEGACY_SEEDS:
+        for length in LEGACY_BYTES_LENGTHS:
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "bytes",
+                    {"length": length},
+                    f"seed{seed}_length{length}",
+                )
+            )
+    return cases
+
+
+def _gen_legacy_normal_cases() -> list[dict]:
+    cases = []
+    configs = [
+        ("standard", 0.0, 1.0, LEGACY_SEEDS,
+         [0, 1, 2, 3, 5, 16, 100]),
+        ("shifted", 3.0, 2.5, [0, 42], [1, 2, 5, 16]),
+        ("scale_zero", 3.0, 0.0, [0, 42], [1, 3, 5]),
+    ]
+    for name, loc, scale, seeds, sizes in configs:
+        for seed in seeds:
+            for size in sizes:
+                params = {
+                    "loc_hex": _hex_float(loc),
+                    "scale_hex": _hex_float(scale),
+                    "size": size,
+                }
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "normal",
+                        params,
+                        f"{name}_seed{seed}_size{size}",
+                    )
+                )
+    for seed in (0, 42):
+        params = {
+            "loc_hex": _hex_float(0.0),
+            "scale_hex": _hex_float(1.0),
+            "size": None,
+        }
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "normal",
+                params,
+                f"standard_seed{seed}_scalar",
+            )
+        )
+    return cases
+
+
+def _gen_legacy_standard_normal_cases() -> list[dict]:
+    cases = []
+    for seed in LEGACY_SEEDS:
+        for size in [0, 1, 2, 3, 5, 16, 100]:
+            cases.append(
+                _legacy_make_case(
+                    seed,
+                    "standard_normal",
+                    {"size": size},
+                    f"seed{seed}_size{size}",
+                )
+            )
+    for seed in (0, 42):
+        cases.append(
+            _legacy_make_case(
+                seed,
+                "standard_normal",
+                {"size": None},
+                f"seed{seed}_scalar",
+            )
+        )
+    # standard_normal must agree with normal(0, 1).
+    for seed in LEGACY_SEEDS:
+        for size in (0, 1, 5, 16):
+            a = np.random.RandomState(seed).normal(size=size)
+            b = np.random.RandomState(seed).standard_normal(size=size)
+            if not np.array_equal(a, b):
+                raise AssertionError(
+                    "RandomState.normal(0,1) != standard_normal"
+                )
+    return cases
+
+
+def _gen_legacy_gamma_cases() -> list[dict]:
+    cases = []
+    for shape in (0.5, 1.0, 2.5, 10.0):
+        for seed in LEGACY_SEEDS:
+            for size in [0, 1, 2, 5, 16]:
+                params = {
+                    "shape_hex": _hex_float(shape),
+                    "scale_hex": _hex_float(1.0),
+                    "size": size,
+                }
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "gamma",
+                        params,
+                        f"shape{shape}_scale1_seed{seed}_size{size}",
+                    )
+                )
+    for shape in (0.5, 1.0, 2.5):
+        for seed in (0, 42):
+            for size in (1, 5):
+                params = {
+                    "shape_hex": _hex_float(shape),
+                    "scale_hex": _hex_float(2.5),
+                    "size": size,
+                }
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "gamma",
+                        params,
+                        f"shape{shape}_scale2.5_seed{seed}_size{size}",
+                    )
+                )
+    return cases
+
+
+def _gen_legacy_poisson_cases() -> list[dict]:
+    cases = []
+    for lam in (0.0, 0.5, 1.0, 5.0, 10.0, 30.0, 100.0):
+        for seed in LEGACY_SEEDS:
+            for size in [0, 1, 2, 5, 16]:
+                params = {
+                    "lam_hex": _hex_float(lam),
+                    "size": size,
+                }
+                cases.append(
+                    _legacy_make_case(
+                        seed,
+                        "poisson",
+                        params,
+                        f"lam{lam}_seed{seed}_size{size}",
+                    )
+                )
+    return cases
+
+
+def _gen_legacy_sequential_cases() -> dict:
+    normal_cache = []
+    for seed in (0, 42):
+        rs = np.random.RandomState(seed)
+        calls = []
+        for index in range(5):
+            value = rs.normal()
+            st = _legacy_state_compact(rs)
+            calls.append(
+                {
+                    "index": index,
+                    "value_hex": _hex_float(float(value)),
+                    "state": st,
+                }
+            )
+        normal_cache.append(
+            {
+                "label": f"normal_seed{seed}_five_scalar_calls",
+                "seed_u32": seed,
+                "calls": calls,
+                "final_state": _legacy_state_compact(rs),
+            }
+        )
+
+    mixed = []
+    mixed_calls = [
+        ("randint", {"low": 0, "high": 100, "size": 5, "dtype": "int64"}),
+        ("random", {"size": 3}),
+        ("normal", {
+            "loc_hex": _hex_float(0.0),
+            "scale_hex": _hex_float(1.0),
+            "size": 1,
+        }),
+        ("bytes", {"length": 5}),
+        ("gamma", {
+            "shape_hex": _hex_float(1.0),
+            "scale_hex": _hex_float(1.0),
+            "size": 2,
+        }),
+        ("poisson", {"lam_hex": _hex_float(5.0), "size": 2}),
+        ("normal", {
+            "loc_hex": _hex_float(0.0),
+            "scale_hex": _hex_float(1.0),
+            "size": None,
+        }),
+        ("random_sample", {"size": 2}),
+    ]
+    for seed in (0, 42):
+        rs = np.random.RandomState(seed)
+        calls = []
+        for index, (method, params) in enumerate(mixed_calls):
+            out = _legacy_apply_call(rs, method, params)
+            call = {
+                "label": f"call{index}_{method}",
+                "method": method,
+                "params": params,
+            }
+            call.update(_legacy_serialize_output(method, out))
+            call["final_state"] = _legacy_state_compact(rs)
+            calls.append(call)
+        mixed.append(
+            {
+                "label": f"mixed_seed{seed}",
+                "seed_u32": seed,
+                "calls": calls,
+                "final_state": _legacy_state_compact(rs),
+            }
+        )
+    return {"normal_cache": normal_cache, "mixed": mixed}
+
+
+def _gen_legacy_state_snapshots() -> list[dict]:
+    specs = [
+        ("seed42_after_randint5", 42,
+         [("randint", {"low": 0, "high": 100, "size": 5,
+                       "dtype": "int64"})]),
+        ("seed0_after_randint5", 0,
+         [("randint", {"low": 0, "high": 100, "size": 5,
+                       "dtype": "int64"})]),
+        ("seed42_after_random5", 42, [("random", {"size": 5})]),
+        ("seed42_after_random1000_twist", 42, [("random", {"size": 1000})]),
+        ("seed42_after_normal1_cache_on", 42,
+         [("normal", {"loc_hex": _hex_float(0.0),
+                      "scale_hex": _hex_float(1.0), "size": 1})]),
+        ("seed42_after_normal2_cache_off", 42,
+         [("normal", {"loc_hex": _hex_float(0.0),
+                      "scale_hex": _hex_float(1.0), "size": 2})]),
+        ("seed42_after_normal1_then_scalar", 42,
+         [("normal", {"loc_hex": _hex_float(0.0),
+                      "scale_hex": _hex_float(1.0), "size": 1}),
+          ("normal", {"loc_hex": _hex_float(0.0),
+                      "scale_hex": _hex_float(1.0), "size": None})]),
+        ("seed42_after_gamma5", 42,
+         [("gamma", {"shape_hex": _hex_float(1.0),
+                     "scale_hex": _hex_float(1.0), "size": 5})]),
+        ("seed42_after_poisson5", 42,
+         [("poisson", {"lam_hex": _hex_float(5.0), "size": 5})]),
+        ("seed42_after_permutation10", 42,
+         [("permutation", {"n": 10})]),
+        ("seed42_after_bytes10", 42, [("bytes", {"length": 10})]),
+    ]
+    snapshots = []
+    for label, seed, calls in specs:
+        rs = np.random.RandomState(seed)
+        for method, params in calls:
+            _legacy_apply_call(rs, method, params)
+        snapshots.append(
+            {
+                "label": label,
+                "seed_u32": seed,
+                "calls": [
+                    {"method": method, "params": params}
+                    for method, params in calls
+                ],
+                "final_state": _legacy_state_full(rs),
+            }
+        )
+    return snapshots
+
+
+def _gen_legacy_constructor_errors() -> list[dict]:
+    error_specs = [
+        ("seed_2p32", "int_big", "4294967296", 1 << 32),
+        ("seed_negative", "negative_int", "-1", -1),
+        ("seed_float", "float", "1.5", 1.5),
+        ("seed_string", "string", '"42"', "42"),
+        ("seed_empty_sequence", "empty_sequence", "[]", []),
+        ("seed_uint64_ndarray", "uint64_ndarray",
+         "np.array([1, 2, 3], dtype=np.uint64)",
+         np.array([1, 2, 3], dtype=np.uint64)),
+        ("seed_seed_sequence_42", "seed_sequence", "SeedSequence(42)",
+         np.random.SeedSequence(42)),
+    ]
+    errors = []
+    for label, kind, repr_text, arg in error_specs:
+        try:
+            np.random.RandomState(arg)
+        except Exception as exc:  # noqa: BLE001 - record exact NumPy error
+            errors.append(
+                {
+                    "label": label,
+                    "seed_kind": kind,
+                    "seed_value_repr": repr_text,
+                    "expected_exception": type(exc).__name__,
+                    "expected_message": str(exc),
+                }
+            )
+        else:
+            raise AssertionError(
+                f"expected RandomState({repr_text}) to fail"
+            )
+    return errors
+
+
+def gen_legacy_vectors() -> tuple[dict, dict]:
+    constructors = []
+    for seed in LEGACY_SEEDS:
+        rs = np.random.RandomState(seed)
+        constructors.append(
+            {
+                "label": f"seed{seed}",
+                "seed_u32": seed,
+                "state": _legacy_state_full(rs),
+            }
+        )
+    sections = {
+        "randint": _gen_legacy_randint_cases(),
+        "random": _gen_legacy_random_cases(),
+        "rand": _gen_legacy_rand_cases(),
+        "random_integers": _gen_legacy_random_integers_cases(),
+        "choice": _gen_legacy_choice_cases(),
+        "permutation": _gen_legacy_permutation_cases(),
+        "shuffle": _gen_legacy_shuffle_cases(),
+        "bytes": _gen_legacy_bytes_cases(),
+        "normal": _gen_legacy_normal_cases(),
+        "standard_normal": _gen_legacy_standard_normal_cases(),
+        "gamma": _gen_legacy_gamma_cases(),
+        "poisson": _gen_legacy_poisson_cases(),
+    }
+    sequential = _gen_legacy_sequential_cases()
+    snapshots = _gen_legacy_state_snapshots()
+    errors = _gen_legacy_constructor_errors()
+
+    coverage = {}
+    for name, cases in sections.items():
+        coverage[name] = {
+            "cases": len(cases),
+            "values": sum(
+                len(c.get("values", c.get("values_hex", [])))
+                if c["output_kind"] != "bytes"
+                else len(bytes.fromhex(c["hex"]))
+                for c in cases
+            ),
+        }
+    coverage["sequential_normal_cache"] = {
+        "sequences": len(sequential["normal_cache"]),
+        "calls": sum(len(s["calls"]) for s in sequential["normal_cache"]),
+    }
+    coverage["sequential_mixed"] = {
+        "sequences": len(sequential["mixed"]),
+        "calls": sum(len(s["calls"]) for s in sequential["mixed"]),
+    }
+    coverage["state_snapshots"] = len(snapshots)
+    coverage["constructor_error_cases"] = len(errors)
+
+    obj = {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "Legacy NumPy 2.5.5 RandomState vectors (MT19937-based): integer "
+            "constructor seeds 0/1/42/1234 with full get_state() keys, "
+            "constructor error contracts (including unsupported "
+            "SeedSequence), exact outputs and state for randint across all "
+            "integer dtypes, random/random_sample/rand, random_integers, "
+            "choice, permutation, shuffle, bytes, normal/standard_normal "
+            "with has_gauss/cached_gaussian caching, gamma, poisson, "
+            "sequential cache/mixed calls, and full-key state snapshots."
+        ),
+        "constructors": {
+            "accepted": constructors,
+            "error_cases": errors,
+            "notes": (
+                "RandomState accepts integer seeds in 0..2**32-1 and "
+                "non-empty sequences of int32-range words (init_by_array). It "
+                "rejects seeds >= 2**32, negative seeds, floats, strings, empty "
+                "sequences, uint64 ndarrays (safe-cast error), and "
+                "SeedSequence objects (TypeError, unsupported in 2.5.5)."
+            ),
+        },
+        "cases": sections,
+        "sequential": sequential,
+        "state_snapshots": snapshots,
+        "coverage": coverage,
+    }
+    return obj, coverage
+
+
+def render_legacy_summary(obj: dict) -> str:
+    lines = [
+        "# Legacy `RandomState` oracle vectors",
+        "",
+        f"Generated by `generate_vectors.py` against NumPy {obj['numpy_version']}.",
+        "Source data: `vectors/legacy.json` (schema version "
+        f"{obj['schema_version']}).",
+        "",
+        "All cases use legacy `np.random.RandomState(seed)`, not `Generator`.",
+        "Integer outputs are exact decimal values; float outputs (including "
+        "`cached_gaussian`) are exact `float.hex()` strings. Method cases "
+        "record final `pos`, `has_gauss`, and `cached_gaussian_hex`; the "
+        "constructor and `state_snapshots` sections record the complete "
+        "624-word MT19937 `key_u32` state.",
+        "",
+        "## Coverage",
+        "",
+        "| Section | Cases / sequences | Values / calls |",
+        "|---|---:|---:|",
+    ]
+    for name, info in obj["coverage"].items():
+        if isinstance(info, int):
+            lines.append(f"| `{name}` | {info} | — |")
+        elif "sequences" in info:
+            lines.append(
+                f"| `{name}` | {info['sequences']} | {info['calls']} calls |"
+            )
+        elif "cases" in info:
+            lines.append(
+                f"| `{name}` | {info['cases']} | {info['values']} |"
+            )
+    lines += [
+        "",
+        "Coverage highlights:",
+        "",
+        "- `randint`: all eight NumPy integer dtypes (`int8`–`int64`, "
+        "`uint8`–`uint64`), `low/high`/`high=None`, scalar `size=None`, "
+        "negative/large bounds.",
+        "- `random`/`random_sample`/`rand`: sizes `0,1,2,3,5,16,100`, scalar "
+        "draws, multi-dimensional `rand` shapes.",
+        "- `random_integers` (inclusive high, deprecated but vectorized), "
+        "`choice` (unweighted/weighted, with/without replacement, scalar/"
+        "array populations), `permutation` (int ranges, 1D/2D arrays), "
+        "`shuffle` (in-place 1D/2D arrays), `bytes` (lengths `0..100`).",
+        "- `normal`/`standard_normal`: standard/shifted/zero-scale grids, "
+        "scalar and array sizes, and sequential single-draw cache sequences "
+        "showing `has_gauss` toggling and `cached_gaussian` reuse/reset.",
+        "- `gamma`: shapes `<1`, `==1`, `>1`, scale `1.0`/`2.5`; "
+        "`poisson`: `lam` `0..100` including Knuth/PTRS paths.",
+        "",
+        "## State layout and seeding",
+        "",
+        "`RandomState.get_state()` returns `('MT19937', key, pos, has_gauss, "
+        "cached_gaussian)` where `key` is 624 `uint32` words, `pos` is the "
+        "current index in `0..624`, `has_gauss` is `0`/`1`, and "
+        "`cached_gaussian` is the second Box-Muller-family (Marsaglia polar) "
+        "normal awaiting consumption. The JSON state layout is "
+        "`bit_generator`, `key_u32`, `pos`, `has_gauss`, "
+        "`cached_gaussian_hex`.",
+        "",
+        "- Integer seed `0 <= s < 2**32`: legacy `init_genrand(s)` sets "
+        "`key[0] = s` and `key[i] = (1812433253 * (key[i-1] ^ (key[i-1] >> 30)) "
+        "+ i) mod 2**32` for `i = 1..623`, `pos=624`, `has_gauss=0`, "
+        "`cached_gaussian=0.0`. This differs from `np.random.MT19937(s)`, "
+        "which seeds through `SeedSequence`.",
+        "- A sequence of ints uses legacy `init_by_array`; `SeedSequence` is "
+        "not supported by `RandomState` in NumPy 2.5.5 (`TypeError: Cannot "
+        "cast scalar from dtype('O') to dtype('int64') according to the rule "
+        "'safe'`). Seeds `>= 2**32` and negative seeds raise `ValueError: "
+        "Seed must be between 0 and 2**32 - 1`; empty sequences raise "
+        "`ValueError: Seed must be non-empty`.",
+        "- `key` is only twisted when `pos` reaches 624; short method cases "
+        "record `pos`/cache fields and full-key changes are captured in "
+        "`state_snapshots` (including the `random(1000)` twist case).",
+        "",
+        "## Legacy algorithms and reference files (NumPy 2.5.5)",
+        "",
+        "- `numpy/random/mtrand.pyx` / `numpy/random/_mt19937.pyx` and "
+        "`numpy/random/src/mt19937/mt19937.c`: MT19937 core and legacy "
+        "`RandomState` binding.",
+        "- `numpy/random/src/distributions/distributions.c`: legacy bounded "
+        "`randint` rejection paths, `rk_double` 53-bit uniform generation from "
+        "two 32-bit MT outputs, legacy gamma/poisson/normal samplers.",
+        "- `random`/`random_sample`: each double consumes two MT19937 `uint32` "
+        "words via `((a >> 5) * 67108864.0 + (b >> 6)) / 2**53` (same "
+        "`next_double` formula as `MT19937` bit generator). `rand` and "
+        "`random_integers` build on the same legacy paths.",
+        "- `normal`/`standard_normal`: legacy Marsaglia polar Gaussian "
+        "(Box-Muller-family) with a single cached second Gaussian. Odd calls "
+        "leave `has_gauss=1` and `cached_gaussian` set; the next call returns "
+        "the cache and clears `has_gauss=0`, `cached_gaussian=0.0`. Vector "
+        "sizes consume draws in pairs so `normal(3)` leaves one cached value "
+        "and `normal(2)` leaves none.",
+        "- `randint`: legacy dtype-aware bounded integer sampling (masked "
+        "rejection, not Generator's Lemire path); narrower 8/16-bit dtypes use "
+        "32-bit buffered draws and therefore consume words differently from "
+        "64-bit `randint`.",
+        "- `choice`/`permutation`/`shuffle`: legacy `RandomState` algorithms "
+        "using MT19937 draws (distinct from `Generator` sampling); `shuffle` "
+        "on 2D arrays permutes rows along axis 0 and returns `None`. `bytes` "
+        "uses legacy byte extraction and consumes draws even for length 0.",
+        "- `gamma` (legacy Marsaglia-Tsang/gamma rejection) and `poisson` "
+        "(Knuth/PTRS) match `RandomState`'s legacy implementations, not the "
+        "`Generator` Ziggurat paths.",
+        "",
+        "## Exactness and tolerance caveats",
+        "",
+        "- MT19937 state transitions, `random_raw`-equivalent integer draws, "
+        "`randint` integer outputs, `permutation`/`shuffle` index permutations, "
+        "and `bytes` are pure integer operations and are cross-platform exact.",
+        "- `random`/`random_sample`/`rand`/`random_integers` uniform values "
+        "use exact IEEE-754 binary arithmetic from integer words; exact on "
+        "IEEE-754 platforms (same formula as MT19937 `next_double`).",
+        "- `normal`/`standard_normal` call platform libm `sqrt`/`log` and "
+        "`gamma`/`poisson` call `exp`/`log`/`pow`/`sqrt`. Vectors are exact on "
+        "the canonical NumPy 2.5.5 arm64 build; across libm implementations "
+        "use same-platform oracle checks or documented ULP/relative "
+        "tolerances for those transcendental paths. State caching "
+        "(`has_gauss`/`cached_gaussian`) and draw consumption are exact and "
+        "must be preserved even if a final normal value differs by ULPs.",
+        "- `cached_gaussian` is stored as `0x0.0p+0` when `has_gauss == 0` "
+        "(NumPy resets it to `+0.0` on consumption).",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output + manifest
 # ---------------------------------------------------------------------------
 
@@ -6113,6 +7917,8 @@ def generate_all() -> None:
     sampling_obj, _ = gen_sampling_vectors()
     discrete_obj, _ = gen_discrete_vectors()
     extended_obj, _ = gen_extended_vectors()
+    bitgenerators_obj, _ = gen_bitgenerator_vectors()
+    legacy_obj, _ = gen_legacy_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
@@ -6122,6 +7928,8 @@ def generate_all() -> None:
         "sampling.json": sampling_obj,
         "discrete.json": discrete_obj,
         "extended.json": extended_obj,
+        "bitgenerators.json": bitgenerators_obj,
+        "legacy.json": legacy_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -6143,6 +7951,14 @@ def generate_all() -> None:
     )
     (VECTORS_DIR / "EXTENDED.md").write_text(
         render_extended_summary(extended_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "BITGENERATORS.md").write_text(
+        render_bitgenerator_summary(bitgenerators_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "LEGACY.md").write_text(
+        render_legacy_summary(legacy_obj),
         encoding="utf-8",
     )
 
