@@ -1,4 +1,4 @@
-# ldlt-numrust
+# numrust
 
 A `no_std`, zero-dependency, `unsafe`-free Rust port of NumPy's
 `SeedSequence`, `PCG64` bit generator, and `Generator.integers(...,
@@ -53,7 +53,7 @@ Not included (also feasible in `no_std`, but out of scope):
 ## Usage
 
 ```rust
-use ldlt_numrust::{PCG64, SeedSequence};
+use numrust::{PCG64, SeedSequence};
 
 // NumPy: rng = np.random.default_rng(0)
 //        rng.integers(1, 2**31 - 1, size=2, dtype=np.uint64)

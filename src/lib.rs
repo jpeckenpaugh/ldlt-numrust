@@ -11,7 +11,7 @@
 //!   with NumPy's 128-bit multiplier and seeding procedure.
 //!
 //! ```
-//! use ldlt_numrust::{PCG64, SeedSequence};
+//! use numrust::{PCG64, SeedSequence};
 //!
 //! let ss = SeedSequence::<4>::from_u64(0).unwrap();
 //! let mut rng = PCG64::from_seed_sequence(&ss);

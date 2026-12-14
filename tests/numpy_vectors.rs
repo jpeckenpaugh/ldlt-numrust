@@ -1,6 +1,6 @@
 //! Vectors generated with NumPy 2.5.5 (`np.random.SeedSequence`, `PCG64`).
 
-use ldlt_numrust::{SeedSequence, PCG64};
+use numrust::{SeedSequence, PCG64};
 
 const W32: &[(u64, [u32; 8])] = &[
     (
@@ -380,7 +380,7 @@ fn integers_u64_matches_numpy() {
 
 #[test]
 fn integers_u64_rejects_invalid_ranges() {
-    use ldlt_numrust::BoundedError;
+    use numrust::BoundedError;
     let mut rng = PCG64::new(0);
     let mut out = [0u64; 1];
     assert_eq!(
