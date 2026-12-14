@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test, lint, and build contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, thumbv7em-none-eabi
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test default features
+        run: cargo test
+
+      - name: Check feature combinations
+        run: |
+          cargo check --no-default-features
+          cargo check --no-default-features --features random
+
+      - name: Check wasm32-unknown-unknown
+        run: |
+          cargo check --target wasm32-unknown-unknown
+          cargo check --target wasm32-unknown-unknown --no-default-features
+          cargo check --target wasm32-unknown-unknown --no-default-features --features random
+
+      - name: Check thumbv7em-none-eabi
+        run: |
+          cargo check --target thumbv7em-none-eabi
+          cargo check --target thumbv7em-none-eabi --no-default-features
+          cargo check --target thumbv7em-none-eabi --no-default-features --features random
+
+      - name: Verify forbid(unsafe_code)
+        shell: bash
+        run: |
+          rc=0
+          while IFS= read -r file; do
+            if ! grep -q '#!\[forbid(unsafe_code)\]' "$file"; then
+              echo "::error file=$file::missing #![forbid(unsafe_code)]"
+              rc=1
+            fi
+          done < <(find src crates -name lib.rs -not -path '*/target/*' | sort)
+          exit "$rc"
+
+      - name: Audit default-feature dependencies
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          metadata = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          workspace_members = set(metadata["workspace_members"])
+          workspace_names = {
+              package["name"]
+              for package in metadata["packages"]
+              if package["id"] in workspace_members
+          }
+
+          tree = subprocess.check_output(
+              [
+                  "cargo",
+                  "tree",
+                  "-p",
+                  "numrust",
+                  "--edges",
+                  "normal",
+                  "--prefix",
+                  "none",
+                  "--format",
+                  "{p}",
+              ],
+              text=True,
+          )
+
+          external = []
+          for line in tree.splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              crate_name = line.split()[0]
+              if crate_name not in workspace_names:
+                  external.append(line)
+
+          if external:
+              print(
+                  "Default-feature dependency audit failed; "
+                  "unexpected external dependencies:",
+                  file=sys.stderr,
+              )
+              for line in external:
+                  print(f"  {line}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              "Default-feature dependency audit OK; "
+              f"workspace crates only: {sorted(workspace_names)}"
+          )
+          PY
+
+      - name: Check vector manifest checksums
+        run: python3 tools/numpy_oracle/check_manifest.py
+
+  oracle:
+    name: NumPy oracle consistency
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/numpy_oracle
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned NumPy
+        run: pip install -r requirements.txt
+
+      - name: Check generated vectors against pinned NumPy
+        run: python generate_vectors.py --check
+
+      - name: Verify existing hardcoded vectors
+        run: python verify_existing_vectors.py

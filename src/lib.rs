@@ -27,4 +27,4 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "random")]
-pub use numrust_random::{BoundedError, PCG64, SeedError, SeedSequence};
+pub use numrust_random::{BoundedError, SeedError, SeedSequence, PCG64};

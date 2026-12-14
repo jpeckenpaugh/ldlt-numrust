@@ -29,6 +29,29 @@ This crate reproduces NumPy 2.5.5 bit-for-bit for seeds, spawned keys,
 multi-word/large entropy, initial state/increment, raw 64-bit streams,
 32-bit low/high splitting, `advance`, and `uint64` bounded integer draws.
 
+## Workspace layout
+
+- `numrust` (repository root): facade crate preserving the public
+  `numrust::{SeedSequence, PCG64, ...}` exports. Default features:
+  `random`; `no_std`, no external dependencies, no `unsafe`.
+- `crates/numrust-random`: implementation of `SeedSequence`, `PCG64`, and
+  bounded `uint64` sampling.
+- `tools/numpy_oracle/`: offline Python/NumPy tooling that generates and
+  verifies the checked-in reference vectors under
+  `tools/numpy_oracle/vectors/` (NumPy 2.5.5). Python is not needed to build
+  or test the Rust crates.
+
+## Compatibility matrix (v0)
+
+Per `plan.md` scope tiers:
+
+| Tier | Area | Status (v0) |
+|---|---|---|
+| 1 | Random: `SeedSequence`, bit generators, `Generator` distributions, legacy `RandomState` | **Implemented and tested:** `SeedSequence` (seeding, spawning, state generation), `PCG64` (state/increment, raw 64/32-bit streams, `advance`), and bounded `uint64` sampling (`Generator.integers(..., dtype=uint64)`, Lemire and masked paths). **Planned:** remaining integer dtypes and float/uniform/other distributions, additional bit generators, legacy `RandomState`, spawning/state serialization. |
+| 2 | Array semantics: dtypes, casting/NEP 50 promotion, broadcasting, strides/views, indexing, ufuncs, reductions, sorting | **Planned** — no array implementation yet. |
+| 3 | Numeric heavyweights: math/special functions, FFT, linalg, multivariate distributions | **Planned** — optional, feature-gated crates with tolerance-based evals. |
+| 4 | Object/string/datetime dtypes, `.npy` I/O, printing/repr, masked arrays, OS entropy, Python interop | **Out of scope** — documented non-goals. |
+
 ## Scope
 
 Included:
@@ -74,12 +97,45 @@ assert_eq!(PCG64::from_seed_sequence(&ss).next_u64(), 0xa30febcfd9c2825f);
 
 ```sh
 cargo test
+cargo check --no-default-features
+cargo check --no-default-features --features random
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo check --target wasm32-unknown-unknown
+cargo check --target thumbv7em-none-eabi
+python3 tools/numpy_oracle/check_manifest.py
 ```
 
-Test vectors in `tests/numpy_vectors.rs` were generated with NumPy 2.5.5.
-The library itself is `#![no_std]` and uses only `core`; tests use the normal
-Rust test harness.
+The library itself is `#![no_std]`, forbids `unsafe`, and has no
+non-workspace dependencies under default features; tests use the normal Rust
+test harness. Test vectors in `tests/numpy_vectors.rs` match the generated
+NumPy 2.5.5 reference vectors under `tools/numpy_oracle/vectors/`.
+
+### Oracle tooling
+
+`tools/numpy_oracle/` regenerates and verifies the checked-in vectors using a
+pinned Python 3.12 + NumPy 2.5.5 environment; see
+[`tools/numpy_oracle/README.md`](tools/numpy_oracle/README.md) for setup. With
+the local `.venv` created:
+
+```sh
+cd tools/numpy_oracle
+.venv/bin/python generate_vectors.py --check
+.venv/bin/python verify_existing_vectors.py
+```
+
+`check_manifest.py` uses only the Python standard library and verifies the
+generator hash, vector checksums/sizes, and that no vector files are missing or
+unlisted.
+
+### CI
+
+`.github/workflows/ci.yml` runs format and Clippy checks, default/feature/target
+builds (`--no-default-features`, `random`, `wasm32-unknown-unknown`,
+`thumbv7em-none-eabi`), the `forbid(unsafe_code)` and default-feature
+dependency audits, the stdlib manifest check, and a separate pinned-NumPy job
+that verifies vectors are reproducible (`generate_vectors.py --check`) and
+match `tests/numpy_vectors.rs`.
 
 ## Attribution
 

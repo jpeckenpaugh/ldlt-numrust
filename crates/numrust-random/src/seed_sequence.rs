@@ -71,13 +71,9 @@ impl<const POOL_SIZE: usize> SeedSequence<POOL_SIZE> {
         let mut words = [0u32; 2];
         words[0] = seed as u32;
         words[1] = (seed >> 32) as u32;
-        let len = if seed == 0 {
-            1
-        } else if words[1] == 0 {
-            1
-        } else {
-            2
-        };
+        // NumPy treats zero entropy as a single zero word; `seed == 0`
+        // implies `words[1] == 0`, so both cases trim to one word.
+        let len = if words[1] == 0 { 1 } else { 2 };
         Self::from_words(&words[..len], &[])
     }
 
@@ -220,13 +216,13 @@ fn mix_entropy<const POOL_SIZE: usize>(
     let mut hash_const = INIT_A;
 
     // Add in the entropy up to the pool size; keep hashing zeros if short.
-    for i in 0..POOL_SIZE {
+    for (i, slot) in mixer.iter_mut().enumerate() {
         let value = if i < entropy.len() {
             entropy.word(i)
         } else {
             0
         };
-        mixer[i] = hashmix(value, &mut hash_const);
+        *slot = hashmix(value, &mut hash_const);
     }
 
     // Mix all bits together so late bits can affect earlier bits.
@@ -243,9 +239,9 @@ fn mix_entropy<const POOL_SIZE: usize>(
     // pool word.
     for i_src in POOL_SIZE..entropy.len() {
         let value = entropy.word(i_src);
-        for i_dst in 0..POOL_SIZE {
+        for slot in mixer.iter_mut() {
             let mixed = hashmix(value, &mut hash_const);
-            mixer[i_dst] = mix(mixer[i_dst], mixed);
+            *slot = mix(*slot, mixed);
         }
     }
 }
