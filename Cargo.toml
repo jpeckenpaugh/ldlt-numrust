@@ -2,8 +2,14 @@
 name = "ldlt-numrust"
 version = "0.1.0"
 edition = "2021"
-description = "no_std port of NumPy's SeedSequence and PCG64 bit generator"
+description = "no_std port of NumPy's SeedSequence, PCG64, and uint64 bounded integer sampling"
 license = "MIT"
+repository = "https://github.com/jpeckenpaugh/ldlt-numrust"
+homepage = "https://github.com/jpeckenpaugh/ldlt-numrust"
+documentation = "https://docs.rs/ldlt-numrust"
+readme = "README.md"
+keywords = ["numpy", "pcg64", "rng", "seedsequence", "no-std"]
+categories = ["no-std", "algorithms"]
 
 [lib]
 path = "src/lib.rs"
