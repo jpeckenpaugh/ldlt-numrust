@@ -2122,6 +2122,1609 @@ def render_continuous_summary(obj: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# sampling vectors (Generator choice/permutation/shuffle/permuted with PCG64)
+# ---------------------------------------------------------------------------
+
+SAMPLING_SEEDS = PCG_SEEDS
+SAMPLING_NS = [0, 1, 2, 10, 100]
+
+SAMPLING_P_SKEW5 = [0.05, 0.05, 0.1, 0.1, 0.7]
+SAMPLING_P_ZEROS5 = [0.5, 0.0, 0.0, 0.25, 0.25]
+SAMPLING_P10 = [0.01, 0.04, 0.05, 0.1, 0.1, 0.1, 0.15, 0.15, 0.2, 0.1]
+# Sum differs from 1 by ~1.49e-8 (passes) / ~1.5e-8 (fails) against
+# atol = sqrt(float64 eps) = 1.4901161193847656e-8.
+SAMPLING_P_TOL_LOW4 = [0.25, 0.25, 0.25, 0.25 - 1.49e-8]
+SAMPLING_P_TOL_HIGH4 = [0.25, 0.25, 0.25, 0.25 + 1.49e-8]
+SAMPLING_P_F32_TOL5 = [0.2001, 0.2, 0.2, 0.2, 0.2]
+SAMPLING_P_NEGZERO5 = [-0.0, 0.25, 0.25, 0.25, 0.25]
+
+
+def _json_size_value(size):
+    if isinstance(size, tuple):
+        return list(size)
+    return size
+
+
+def _sampling_output_payload(out) -> dict:
+    arr = np.asarray(out)
+    dtype = str(arr.dtype)
+    if isinstance(out, int):
+        kind = "python_int"
+    elif isinstance(out, np.generic):
+        kind = "numpy_scalar"
+    else:
+        kind = "ndarray"
+    payload = {
+        "output_kind": kind,
+        "output_dtype": dtype,
+        "output_shape": list(arr.shape),
+    }
+    flat = arr.reshape(-1)
+    if dtype == "float64":
+        payload["output_hex"] = [_hex_float(v) for v in flat]
+    else:
+        payload["output_values"] = [int(v) for v in flat]
+    return payload
+
+
+def _sampling_input_payload(arr) -> dict:
+    arr = np.asarray(arr)
+    dtype = str(arr.dtype)
+    payload = {"a_dtype": dtype, "a_shape": list(arr.shape)}
+    flat = arr.reshape(-1)
+    if dtype == "float64":
+        payload["a_hex"] = [_hex_float(v) for v in flat]
+    else:
+        payload["a_values"] = [int(v) for v in flat]
+    return payload
+
+
+def _sampling_p_payload(p) -> dict:
+    if p is None:
+        return {}
+    arr = np.asarray(p)
+    source_dtype = str(arr.dtype)
+    if not np.issubdtype(arr.dtype, np.floating):
+        source_dtype = "float64"
+    p64 = arr.astype(np.float64)
+    return {
+        "p_hex": [_hex_float(float(v)) for v in p64.reshape(-1)],
+        "p_source_dtype": source_dtype,
+    }
+
+
+def _sampling_make_input(shape: tuple[int, ...], dtype: str):
+    n = int(np.prod(shape)) if shape else 1
+    if dtype == "int64":
+        return np.arange(n, dtype=np.int64).reshape(shape)
+    if dtype == "float64":
+        if n == 0:
+            return np.empty(shape, dtype=np.float64)
+        return np.linspace(-2.5, 3.25, n, dtype=np.float64).reshape(shape)
+    raise ValueError(dtype)
+
+
+def _make_choice_case(
+    label: str,
+    seed: int,
+    *,
+    a=None,
+    a_kind: str = "int",
+    a_int: int | None = None,
+    size=None,
+    replace: bool = True,
+    p=None,
+    axis: int = 0,
+    shuffle: bool = True,
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    a_arg = a_int if a_kind == "int" else a
+    out = rng.choice(
+        a_arg, size=size, replace=replace, p=p, axis=axis, shuffle=shuffle
+    )
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "a_kind": a_kind,
+        "size": _json_size_value(size),
+        "replace": bool(replace),
+        "shuffle": bool(shuffle),
+        "axis": int(axis),
+    }
+    if a_kind == "int":
+        case["a_int"] = int(a_int)
+    else:
+        case.update(_sampling_input_payload(a))
+    case.update(_sampling_p_payload(p))
+    case.update(_sampling_output_payload(out))
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _gen_choice_uniform_cases() -> list[dict]:
+    cases: list[dict] = []
+    specs = [
+        ("pop5_size_none_replace", 5, None, True, True),
+        ("pop5_size0_replace", 5, 0, True, True),
+        ("pop5_size3_replace", 5, 3, True, True),
+        ("pop5_size3_no_replace_shuffle", 5, 3, False, True),
+        ("pop5_size3_no_replace_noshuffle", 5, 3, False, False),
+        ("pop5_size5_full_no_replace_shuffle", 5, 5, False, True),
+        ("pop5_size5_full_no_replace_noshuffle", 5, 5, False, False),
+        ("pop1_size1_no_replace", 1, 1, False, True),
+        ("pop10_size2x3_replace", 10, (2, 3), True, True),
+        ("pop10_size2x3_no_replace", 10, (2, 3), False, True),
+        ("pop5_size_empty_tuple_replace", 5, (), True, True),
+        ("pop0_size0_replace", 0, 0, True, True),
+        ("pop0_size0_no_replace", 0, 0, False, True),
+        ("pop_neg1_size0_replace", -1, 0, True, True),
+    ]
+    for seed in SAMPLING_SEEDS:
+        for name, pop, size, replace, shuffle in specs:
+            cases.append(
+                _make_choice_case(
+                    f"seed{seed}_{name}",
+                    seed,
+                    a_kind="int",
+                    a_int=pop,
+                    size=size,
+                    replace=replace,
+                    shuffle=shuffle,
+                )
+            )
+    return cases
+
+
+def _gen_choice_array_cases() -> list[dict]:
+    int_a = np.array([10, 20, 30, 40, 50], dtype=np.int64)
+    float_a = np.array([1.5, -2.25, 3.75, 0.0, 4.5], dtype=np.float64)
+    specs = [
+        ("size_none_replace", None, True, True),
+        ("size0_replace", 0, True, True),
+        ("size3_replace", 3, True, True),
+        ("size3_no_replace_shuffle", 3, False, True),
+        ("size5_full_no_replace_noshuffle", 5, False, False),
+    ]
+    cases: list[dict] = []
+    for seed in SAMPLING_SEEDS:
+        for label_prefix, arr in (("int64", int_a), ("float64", float_a)):
+            for name, size, replace, shuffle in specs:
+                cases.append(
+                    _make_choice_case(
+                        f"seed{seed}_{label_prefix}_{name}",
+                        seed,
+                        a=arr,
+                        a_kind="array",
+                        size=size,
+                        replace=replace,
+                        shuffle=shuffle,
+                    )
+                )
+        cases.append(
+            _make_choice_case(
+                f"seed{seed}_empty_int64_size0_replace",
+                seed,
+                a=np.empty(0, dtype=np.int64),
+                a_kind="array",
+                size=0,
+                replace=True,
+                shuffle=True,
+            )
+        )
+    return cases
+
+
+def _gen_choice_axis_cases() -> list[dict]:
+    int_a = np.arange(12, dtype=np.int64).reshape(3, 4)
+    float_a = np.linspace(-3.0, 8.0, 12, dtype=np.float64).reshape(3, 4)
+    cases: list[dict] = []
+    core_specs = [
+        ("axis0_size2_replace", 0, 2, True, True, None),
+        ("axis0_size2_no_replace_shuffle", 0, 2, False, True, None),
+        ("axis1_size2_replace", 1, 2, True, True, None),
+        ("axis1_size2_no_replace_shuffle", 1, 2, False, True, None),
+        ("axis_neg1_size2_no_replace_shuffle", -1, 2, False, True, None),
+        ("axis1_size2x2_no_replace_shuffle", 1, (2, 2), False, True, None),
+        ("axis1_size_none_replace", 1, None, True, True, None),
+    ]
+    for seed in SAMPLING_SEEDS:
+        for label_prefix, arr in (("int64", int_a), ("float64", float_a)):
+            for name, axis, size, replace, shuffle, p in core_specs:
+                cases.append(
+                    _make_choice_case(
+                        f"seed{seed}_{label_prefix}_{name}",
+                        seed,
+                        a=arr,
+                        a_kind="array",
+                        size=size,
+                        replace=replace,
+                        p=p,
+                        axis=axis,
+                        shuffle=shuffle,
+                    )
+                )
+    weighted_specs = [
+        ("axis0_weighted_replace", 0, 2, True, True, [0.2, 0.3, 0.5]),
+        ("axis0_weighted_no_replace", 0, 2, False, True, [0.2, 0.3, 0.5]),
+        ("axis1_weighted_no_replace", 1, 2, False, True, [0.1, 0.2, 0.3, 0.4]),
+    ]
+    for seed in (0, 42):
+        for label_prefix, arr in (("int64", int_a), ("float64", float_a)):
+            for name, axis, size, replace, shuffle, p in weighted_specs:
+                cases.append(
+                    _make_choice_case(
+                        f"seed{seed}_{label_prefix}_{name}",
+                        seed,
+                        a=arr,
+                        a_kind="array",
+                        size=size,
+                        replace=replace,
+                        p=p,
+                        axis=axis,
+                        shuffle=shuffle,
+                    )
+                )
+    return cases
+
+
+def _gen_choice_weighted_cases() -> list[dict]:
+    cases: list[dict] = []
+    p_skew = SAMPLING_P_SKEW5
+    for seed in SAMPLING_SEEDS:
+        specs = [
+            ("p5_skew_size_none_replace", p_skew, None, True, True),
+            ("p5_skew_size0_replace", p_skew, 0, True, True),
+            ("p5_skew_size3_replace", p_skew, 3, True, True),
+            ("p5_skew_size6_replace", p_skew, 6, True, True),
+            ("p5_skew_size2x3_replace", p_skew, (2, 3), True, True),
+            ("p5_skew_size3_no_replace_shuffle", p_skew, 3, False, True),
+            ("p5_skew_size3_no_replace_noshuffle", p_skew, 3, False, False),
+            ("p5_skew_size5_full_no_replace_shuffle", p_skew, 5, False, True),
+            ("p5_zeros_size2_no_replace", SAMPLING_P_ZEROS5, 2, False, True),
+            ("p5_zeros_size3_no_replace", SAMPLING_P_ZEROS5, 3, False, True),
+            ("p10_size5_no_replace", SAMPLING_P10, 5, False, True),
+        ]
+        for name, p, size, replace, shuffle in specs:
+            pop = len(p)
+            cases.append(
+                _make_choice_case(
+                    f"seed{seed}_{name}",
+                    seed,
+                    a_kind="int",
+                    a_int=pop,
+                    size=size,
+                    replace=replace,
+                    p=list(p),
+                    shuffle=shuffle,
+                )
+            )
+    tolerance_specs = [
+        ("p4_tol_low_size2_replace", SAMPLING_P_TOL_LOW4, 2, True, True, "float64"),
+        ("p4_tol_low_size2_no_replace", SAMPLING_P_TOL_LOW4, 2, False, True, "float64"),
+        ("p4_tol_high_size2_replace", SAMPLING_P_TOL_HIGH4, 2, True, True, "float64"),
+        ("p4_tol_high_size2_no_replace", SAMPLING_P_TOL_HIGH4, 2, False, True, "float64"),
+        ("p5_f32_tol_size2_replace", SAMPLING_P_F32_TOL5, 2, True, True, "float32"),
+        ("p5_f32_tol_size2_no_replace", SAMPLING_P_F32_TOL5, 2, False, True, "float32"),
+        ("p5_negzero_size2_replace", SAMPLING_P_NEGZERO5, 2, True, True, "float64"),
+    ]
+    for seed in (0, 42):
+        for name, p, size, replace, shuffle, p_dtype in tolerance_specs:
+            p_arr = np.asarray(p, dtype=getattr(np, p_dtype))
+            cases.append(
+                _make_choice_case(
+                    f"seed{seed}_{name}",
+                    seed,
+                    a_kind="int",
+                    a_int=len(p),
+                    size=size,
+                    replace=replace,
+                    p=p_arr,
+                    shuffle=shuffle,
+                )
+            )
+    # Large-population heuristic branches (pop_size > 10000):
+    # shuffle=True cutoff 50 => size > 200, shuffle=False cutoff 20 => size > 500.
+    for name, size, shuffle in (
+        ("pop10001_size250_no_replace_shuffle", 250, True),
+        ("pop10001_size501_no_replace_noshuffle", 501, False),
+    ):
+        cases.append(
+            _make_choice_case(
+                f"seed0_{name}",
+                0,
+                a_kind="int",
+                a_int=10001,
+                size=size,
+                replace=False,
+                shuffle=shuffle,
+            )
+        )
+    return cases
+
+
+def _choice_call_record(rng, bg: np.random.PCG64, label: str, **kwargs) -> dict:
+    a_kind = kwargs.get("a_kind", "int")
+    a_arg = kwargs.get("a_int") if a_kind == "int" else kwargs.get("a")
+    out = rng.choice(
+        a_arg,
+        size=kwargs.get("size"),
+        replace=kwargs.get("replace", True),
+        p=kwargs.get("p"),
+        axis=kwargs.get("axis", 0),
+        shuffle=kwargs.get("shuffle", True),
+    )
+    record = {
+        "label": label,
+        "method": "choice",
+        "a_kind": a_kind,
+        "size": _json_size_value(kwargs.get("size")),
+        "replace": bool(kwargs.get("replace", True)),
+        "shuffle": bool(kwargs.get("shuffle", True)),
+        "axis": int(kwargs.get("axis", 0)),
+    }
+    if a_kind == "int":
+        record["a_int"] = int(kwargs["a_int"])
+    elif a_kind == "array":
+        record.update(_sampling_input_payload(kwargs["a"]))
+    if kwargs.get("p") is not None:
+        record.update(_sampling_p_payload(kwargs["p"]))
+    record.update(_sampling_output_payload(out))
+    record.update(_bitgen_cache(bg))
+    return record
+
+
+def _gen_mixed_sequential_cases() -> list[dict]:
+    sequences: list[dict] = []
+    for seed in SAMPLING_SEEDS:
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        calls: list[dict] = []
+
+        calls.append(
+            _choice_call_record(
+                rng, bg, "choice_pop5_size3_replace",
+                a_kind="int", a_int=5, size=3, replace=True, shuffle=True,
+            )
+        )
+        calls.append(
+            _choice_call_record(
+                rng, bg, "choice_pop5_size3_no_replace_shuffle",
+                a_kind="int", a_int=5, size=3, replace=False, shuffle=True,
+            )
+        )
+        calls.append(
+            _choice_call_record(
+                rng, bg, "choice_pop5_size2_weighted_no_replace",
+                a_kind="int", a_int=5, size=2, replace=False,
+                p=SAMPLING_P_SKEW5, shuffle=True,
+            )
+        )
+
+        arr = np.arange(10, dtype=np.int64)
+        rng.shuffle(arr)
+        rec = {
+            "label": "shuffle_len10_int64",
+            "method": "shuffle",
+            "dtype": "int64",
+            "shape": [10],
+            "axis": 0,
+            "input_values": list(range(10)),
+            "output_shape": [10],
+            "output_values": [int(v) for v in arr],
+        }
+        rec.update(_bitgen_cache(bg))
+        calls.append(rec)
+
+        arr = np.arange(3, 6, dtype=np.int64)
+        perm = rng.permutation(arr)
+        rec = {
+            "label": "permutation_array_int64_len3",
+            "method": "permutation",
+            "input_dtype": "int64",
+            "input_shape": [3],
+            "input_values": [3, 4, 5],
+            "output_shape": [3],
+            "output_values": [int(v) for v in perm],
+        }
+        rec.update(_bitgen_cache(bg))
+        calls.append(rec)
+
+        arr2 = np.arange(12, dtype=np.float64).reshape(3, 4)
+        out2 = rng.permuted(arr2, axis=1)
+        rec = {
+            "label": "permuted_shape3x4_float64_axis1",
+            "method": "permuted",
+            "dtype": "float64",
+            "shape": [3, 4],
+            "axis": 1,
+            "input_hex": [_hex_float(v) for v in arr2.reshape(-1)],
+            "output_shape": [3, 4],
+            "output_hex": [_hex_float(v) for v in out2.reshape(-1)],
+        }
+        rec.update(_bitgen_cache(bg))
+        calls.append(rec)
+
+        sequences.append(
+            {"label": f"seed{seed}_mixed_sequence", "seed_u64": seed, "calls": calls}
+        )
+    return sequences
+
+
+def _gen_permutation_range_cases() -> list[dict]:
+    cases: list[dict] = []
+    for seed in SAMPLING_SEEDS:
+        for n in SAMPLING_NS:
+            bg = np.random.PCG64(seed)
+            rng = np.random.Generator(bg)
+            out = rng.permutation(n)
+            case = {
+                "label": f"seed{seed}_n{n}",
+                "seed_u64": seed,
+                "n": n,
+                "output_dtype": str(out.dtype),
+                "output_shape": list(out.shape),
+                "output_values": [int(v) for v in out.reshape(-1)],
+            }
+            case.update(_bitgen_cache(bg))
+            cases.append(case)
+    return cases
+
+
+def _gen_permutation_array_cases() -> list[dict]:
+    cases: list[dict] = []
+    for seed in SAMPLING_SEEDS:
+        for dtype in ("int64", "float64"):
+            for n in SAMPLING_NS:
+                if dtype == "int64":
+                    arr = np.arange(n, dtype=np.int64) * 3 - 7
+                else:
+                    if n == 0:
+                        arr = np.empty(0, dtype=np.float64)
+                    else:
+                        arr = np.linspace(-2.5, 3.25, n, dtype=np.float64)
+                bg = np.random.PCG64(seed)
+                rng = np.random.Generator(bg)
+                out = rng.permutation(arr)
+                case = {
+                    "label": f"seed{seed}_{dtype}_n{n}",
+                    "seed_u64": seed,
+                    "input_dtype": dtype,
+                    "input_shape": [n],
+                }
+                if dtype == "float64":
+                    case["input_hex"] = [_hex_float(v) for v in arr]
+                    case["output_hex"] = [_hex_float(v) for v in out]
+                else:
+                    case["input_values"] = [int(v) for v in arr]
+                    case["output_values"] = [int(v) for v in out]
+                case["output_shape"] = list(out.shape)
+                case.update(_bitgen_cache(bg))
+                cases.append(case)
+    return cases
+
+
+def _gen_permutation_array_2d_cases() -> list[dict]:
+    cases: list[dict] = []
+    specs = []
+    for seed in SAMPLING_SEEDS:
+        for axis in (0, 1, -1):
+            specs.append((seed, "int64", axis))
+    for seed in (0, 42):
+        for axis in (0, 1):
+            specs.append((seed, "float64", axis))
+    for seed, dtype, axis in specs:
+        if dtype == "int64":
+            arr = np.arange(12, dtype=np.int64).reshape(3, 4)
+        else:
+            arr = np.linspace(-3.0, 8.0, 12, dtype=np.float64).reshape(3, 4)
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        out = rng.permutation(arr, axis=axis)
+        case = {
+            "label": f"seed{seed}_{dtype}_axis{axis}",
+            "seed_u64": seed,
+            "input_dtype": dtype,
+            "input_shape": [3, 4],
+            "axis": axis,
+            "output_shape": list(out.shape),
+        }
+        if dtype == "float64":
+            case["input_hex"] = [_hex_float(v) for v in arr.reshape(-1)]
+            case["output_hex"] = [_hex_float(v) for v in out.reshape(-1)]
+        else:
+            case["input_values"] = [int(v) for v in arr.reshape(-1)]
+            case["output_values"] = [int(v) for v in out.reshape(-1)]
+        case.update(_bitgen_cache(bg))
+        cases.append(case)
+    return cases
+
+
+def _gen_shuffle_array_cases() -> list[dict]:
+    cases: list[dict] = []
+    for seed in SAMPLING_SEEDS:
+        for dtype in ("int64", "float64"):
+            for n in SAMPLING_NS:
+                arr = _sampling_make_input((n,), dtype)
+                original = arr.copy()
+                bg = np.random.PCG64(seed)
+                rng = np.random.Generator(bg)
+                result = rng.shuffle(arr)
+                if result is not None:
+                    raise AssertionError("Generator.shuffle must return None")
+                case = {
+                    "label": f"seed{seed}_{dtype}_n{n}",
+                    "seed_u64": seed,
+                    "dtype": dtype,
+                    "shape": [n],
+                    "axis": 0,
+                    "returned_none": True,
+                }
+                if dtype == "float64":
+                    case["input_hex"] = [_hex_float(v) for v in original]
+                    case["output_hex"] = [_hex_float(v) for v in arr]
+                else:
+                    case["input_values"] = [int(v) for v in original]
+                    case["output_values"] = [int(v) for v in arr]
+                case.update(_bitgen_cache(bg))
+                cases.append(case)
+            # Empty 2D arrays short-circuit before drawing.
+            arr2 = _sampling_make_input((2, 3), dtype)
+            for axis in (0, 1, -1):
+                work = arr2.copy()
+                original = work.copy()
+                bg = np.random.PCG64(seed)
+                rng = np.random.Generator(bg)
+                rng.shuffle(work, axis=axis)
+                case = {
+                    "label": f"seed{seed}_{dtype}_shape2x3_axis{axis}",
+                    "seed_u64": seed,
+                    "dtype": dtype,
+                    "shape": [2, 3],
+                    "axis": axis,
+                    "returned_none": True,
+                }
+                if dtype == "float64":
+                    case["input_hex"] = [_hex_float(v) for v in original.reshape(-1)]
+                    case["output_hex"] = [_hex_float(v) for v in work.reshape(-1)]
+                else:
+                    case["input_values"] = [int(v) for v in original.reshape(-1)]
+                    case["output_values"] = [int(v) for v in work.reshape(-1)]
+                case.update(_bitgen_cache(bg))
+                cases.append(case)
+    return cases
+
+
+def _gen_shuffle_sequential_cases() -> list[dict]:
+    call_specs = [
+        ("len10_int64_axis0", (10,), "int64", 0),
+        ("len2_int64_axis0", (2,), "int64", 0),
+        ("len5_float64_axis0", (5,), "float64", 0),
+        ("len0_int64_axis0", (0,), "int64", 0),
+        ("len1_int64_axis0", (1,), "int64", 0),
+        ("shape3x4_int64_axis0", (3, 4), "int64", 0),
+        ("shape3x4_float64_axis1", (3, 4), "float64", 1),
+        ("len7_int64_axis0", (7,), "int64", 0),
+        ("len100_int64_axis0", (100,), "int64", 0),
+    ]
+    sequences: list[dict] = []
+    for seed in SAMPLING_SEEDS:
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        calls: list[dict] = []
+        for name, shape, dtype, axis in call_specs:
+            arr = _sampling_make_input(shape, dtype)
+            original = arr.copy()
+            rng.shuffle(arr, axis=axis)
+            call = {
+                "label": name,
+                "dtype": dtype,
+                "shape": list(shape),
+                "axis": axis,
+                "output_shape": list(arr.shape),
+            }
+            if dtype == "float64":
+                call["input_hex"] = [_hex_float(v) for v in original.reshape(-1)]
+                call["output_hex"] = [_hex_float(v) for v in arr.reshape(-1)]
+            else:
+                call["input_values"] = [int(v) for v in original.reshape(-1)]
+                call["output_values"] = [int(v) for v in arr.reshape(-1)]
+            call.update(_bitgen_cache(bg))
+            calls.append(call)
+        sequences.append(
+            {"label": f"seed{seed}_shuffle_sequence", "seed_u64": seed, "calls": calls}
+        )
+    return sequences
+
+
+def _gen_permuted_cases() -> list[dict]:
+    cases: list[dict] = []
+
+    def add_case(
+        label: str,
+        seed: int,
+        arr,
+        axis,
+        *,
+        out_provided: bool = False,
+    ) -> None:
+        original = arr.copy()
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        if out_provided:
+            out = np.empty_like(arr)
+            result = rng.permuted(arr, axis=axis, out=out)
+            if result is not out:
+                raise AssertionError("permuted(out=...) must return out")
+        else:
+            out = None
+            result = rng.permuted(arr, axis=axis)
+        if not np.array_equal(arr, original):
+            raise AssertionError("permuted must not modify input when out is None/new")
+        dtype = str(arr.dtype)
+        case = {
+            "label": label,
+            "seed_u64": seed,
+            "dtype": dtype,
+            "shape": list(arr.shape),
+            "axis": axis,
+            "out_provided": bool(out_provided),
+            "output_shape": list(result.shape),
+        }
+        if dtype == "float64":
+            case["input_hex"] = [_hex_float(v) for v in original.reshape(-1)]
+            case["output_hex"] = [_hex_float(v) for v in result.reshape(-1)]
+        else:
+            case["input_values"] = [int(v) for v in original.reshape(-1)]
+            case["output_values"] = [int(v) for v in result.reshape(-1)]
+        case.update(_bitgen_cache(bg))
+        cases.append(case)
+
+    for seed in SAMPLING_SEEDS:
+        for dtype in ("int64", "float64"):
+            for n in SAMPLING_NS:
+                arr = _sampling_make_input((n,), dtype)
+                add_case(f"seed{seed}_{dtype}_1d_n{n}_axis_none", seed, arr, None)
+    for seed in SAMPLING_SEEDS:
+        arr = np.arange(12, dtype=np.int64).reshape(3, 4)
+        for axis in (None, 0, 1, -1):
+            add_case(f"seed{seed}_int64_shape3x4_axis{axis}", seed, arr, axis)
+    for seed in (0, 42):
+        arr = np.linspace(-3.0, 8.0, 12, dtype=np.float64).reshape(3, 4)
+        for axis in (None, 0, 1, -1):
+            add_case(f"seed{seed}_float64_shape3x4_axis{axis}", seed, arr, axis)
+    for seed in SAMPLING_SEEDS:
+        arr = np.arange(12, dtype=np.int64).reshape(3, 4)
+        for axis in (None, 0, 1):
+            add_case(
+                f"seed{seed}_int64_shape3x4_axis{axis}_out",
+                seed,
+                arr,
+                axis,
+                out_provided=True,
+            )
+    return cases
+
+
+def _sampling_error_specs() -> list[dict]:
+    def choice_int(label, a, size, *, replace=True, shuffle=True, p=None,
+                   p_source_dtype="float64", axis=0, exc="ValueError", msg=None):
+        spec = {
+            "label": label,
+            "method": "choice",
+            "a_kind": "int",
+            "a_int": a,
+            "size": size,
+            "replace": replace,
+            "shuffle": shuffle,
+            "axis": axis,
+            "expected_exception": exc,
+            "expected_message": msg,
+        }
+        if p is not None:
+            p_arr = np.asarray(
+                p, dtype=np.float64 if p_source_dtype == "float64" else np.float32
+            )
+            p64 = p_arr.astype(np.float64)
+            spec["p_hex"] = [_hex_float(float(v)) for v in p64.reshape(-1)]
+            spec["p_source_dtype"] = p_source_dtype
+            if p_arr.ndim != 1:
+                spec["p_shape"] = list(p_arr.shape)
+        return spec
+
+    def choice_array(label, arr, size, *, axis=0, replace=True, shuffle=True,
+                     p=None, exc="ValueError", msg=None):
+        spec = {
+            "label": label,
+            "method": "choice",
+            "a_kind": "array",
+            "a_dtype": str(arr.dtype),
+            "a_shape": list(arr.shape),
+            "size": size,
+            "replace": replace,
+            "shuffle": shuffle,
+            "axis": axis,
+            "expected_exception": exc,
+            "expected_message": msg,
+        }
+        if str(arr.dtype) == "float64":
+            spec["a_hex"] = [_hex_float(float(v)) for v in arr.reshape(-1)]
+        else:
+            spec["a_values"] = [int(v) for v in arr.reshape(-1)]
+        if p is not None:
+            p_arr = np.asarray(p, dtype=np.float64)
+            spec["p_hex"] = [_hex_float(float(v)) for v in p_arr.reshape(-1)]
+            spec["p_source_dtype"] = "float64"
+            if p_arr.ndim != 1:
+                spec["p_shape"] = list(p_arr.shape)
+        return spec
+
+    sum_msg = (
+        "Probabilities do not sum to 1. See Notes section of docstring for "
+        "more information."
+    )
+    specs = [
+        choice_int(
+            "choice_pop0_size_none", 0, None,
+            msg="a must be a positive integer unless no samples are taken",
+        ),
+        choice_int(
+            "choice_pop_negative_size_none", -1, None,
+            msg="a must be a positive integer unless no samples are taken",
+        ),
+        choice_int(
+            "choice_pop_negative_size2", -1, 2,
+            msg="a must be a positive integer unless no samples are taken",
+        ),
+        choice_array(
+            "choice_empty_1d_size1",
+            np.empty(0, dtype=np.int64),
+            1,
+            msg="a cannot be empty unless no samples are taken",
+        ),
+        choice_array(
+            "choice_empty_2d_axis0_size1",
+            np.zeros((0, 3), dtype=np.int64),
+            1,
+            axis=0,
+            msg="a cannot be empty unless no samples are taken",
+        ),
+        choice_array(
+            "choice_empty_2d_axis1_size1",
+            np.zeros((3, 0), dtype=np.int64),
+            1,
+            axis=1,
+            msg="a cannot be empty unless no samples are taken",
+        ),
+        choice_int(
+            "choice_size_gt_pop_no_replace", 5, 6, replace=False,
+            msg="Cannot take a larger sample than population when replace is False",
+        ),
+        choice_int(
+            "choice_size_gt_pop_weighted_no_replace", 5, 6, replace=False,
+            p=[0.2] * 5,
+            msg="Cannot take a larger sample than population when replace is False",
+        ),
+        choice_int(
+            "choice_negative_size_replace", 5, -1,
+            msg="negative dimensions are not allowed",
+        ),
+        choice_int(
+            "choice_negative_size_no_replace", 5, -1, replace=False,
+            msg="negative dimensions are not allowed",
+        ),
+        choice_int(
+            "choice_p_negative", 5, 2, p=[0.5, 0.5, -0.1, 0.1, 0.0],
+            msg="Probabilities are not non-negative",
+        ),
+        choice_int(
+            "choice_p_all_zero", 5, 2, p=[0.0] * 5,
+            replace=False, msg=sum_msg,
+        ),
+        choice_int(
+            "choice_p_sum_low_1e-7", 4, 2, p=[0.25, 0.25, 0.25, 0.25 - 1e-7],
+            msg=sum_msg,
+        ),
+        choice_int(
+            "choice_p_sum_high_1e-7", 4, 2, p=[0.25, 0.25, 0.25, 0.25 + 1e-7],
+            msg=sum_msg,
+        ),
+        choice_int(
+            "choice_p_sum_low_1_5e-8", 4, 2, p=[0.25, 0.25, 0.25, 0.25 - 1.5e-8],
+            replace=False, msg=sum_msg,
+        ),
+        choice_int(
+            "choice_p_nan", 5, 2, p=[0.2, 0.2, float("nan"), 0.2, 0.2],
+            msg="Probabilities contain NaN",
+        ),
+        choice_int(
+            "choice_p_pos_inf", 5, 2, p=[float("inf"), 0.0, 0.0, 0.0, 0.0],
+            msg="Probabilities contain NaN",
+        ),
+        choice_int(
+            "choice_p_neg_inf", 5, 2, p=[float("-inf"), 1.0, 0.0, 0.0, 0.0],
+            msg="Probabilities contain NaN",
+        ),
+        choice_int(
+            "choice_p_2d", 5, 2, p=[[0.5, 0.5]],
+            msg="p must be 1-dimensional",
+        ),
+        choice_int(
+            "choice_p_wrong_length", 5, 2, p=[0.5, 0.5],
+            msg="a and p must have same size",
+        ),
+        choice_int(
+            "choice_p_empty_pop5", 5, 2, p=[],
+            msg="a and p must have same size",
+        ),
+        choice_int(
+            "choice_p_empty_pop0_size0", 0, 0, p=[],
+            msg=sum_msg,
+        ),
+        choice_int(
+            "choice_p_fewer_nonzero_no_replace", 5, 3, replace=False,
+            p=[0.5, 0.5, 0.0, 0.0, 0.0],
+            msg="Fewer non-zero entries in p than size",
+        ),
+        choice_int(
+            "choice_p_f32_sum_out_of_tolerance", 5, 2,
+            p=np.array([0.1] * 5, dtype=np.float32), p_source_dtype="float32",
+            msg=sum_msg,
+        ),
+        choice_int(
+            "choice_p_negzero_only_no_replace", 3, 2, replace=False,
+            p=[-0.0, 1.0, 0.0],
+            msg="Fewer non-zero entries in p than size",
+        ),
+        {
+            "label": "choice_a_none",
+            "method": "choice",
+            "a_kind": "none",
+            "size": 3,
+            "replace": True,
+            "shuffle": True,
+            "axis": 0,
+            "expected_exception": "ValueError",
+            "expected_message": "a must be a sequence or an integer, not <class 'NoneType'>",
+        },
+        {
+            "label": "choice_a_str",
+            "method": "choice",
+            "a_kind": "str",
+            "a_str": "abc",
+            "size": 2,
+            "replace": True,
+            "shuffle": True,
+            "axis": 0,
+            "expected_exception": "ValueError",
+            "expected_message": "a must be a sequence or an integer, not <class 'str'>",
+        },
+    ]
+    # 0-d float ndarray as population (non-integer scalar).
+    specs.append(
+        {
+            "label": "choice_a_0d_float",
+            "method": "choice",
+            "a_kind": "array_0d_float",
+            "a_float_hex": _hex_float(5.5),
+            "size": 3,
+            "replace": True,
+            "shuffle": True,
+            "axis": 0,
+            "expected_exception": "ValueError",
+            "expected_message": (
+                "a must be a sequence or an integer, not <class 'numpy.ndarray'>"
+            ),
+        }
+    )
+    # Axis validation uses a.shape[axis] directly (Python IndexError).
+    specs.append(
+        capture_error_spec(
+            "choice_axis_out_of_bounds",
+            "choice",
+            {
+                "a_kind": "array",
+                "a_dtype": "int64",
+                "a_shape": [2, 3],
+                "a_values": list(range(6)),
+                "size": 2,
+                "replace": True,
+                "shuffle": True,
+                "axis": 2,
+            },
+        )
+    )
+
+    specs.extend(
+        [
+            {
+                "label": "permutation_axis_out_of_bounds_1d",
+                "method": "permutation",
+                "x_kind": "array_int",
+                "x_shape": [3],
+                "x_values": [1, 2, 3],
+                "axis": 1,
+                "expected_exception": "AxisError",
+                "expected_message": "axis 1 is out of bounds for array of dimension 1",
+            },
+            {
+                "label": "permutation_float_scalar",
+                "method": "permutation",
+                "x_kind": "float_scalar",
+                "x_float_hex": _hex_float(3.5),
+                "axis": 0,
+                "expected_exception": "AxisError",
+                "expected_message": "axis 0 is out of bounds for array of dimension 0",
+            },
+            {
+                "label": "shuffle_readonly",
+                "method": "shuffle",
+                "x_kind": "readonly_array_int",
+                "x_shape": [5],
+                "x_values": [0, 1, 2, 3, 4],
+                "axis": 0,
+                "expected_exception": "ValueError",
+                "expected_message": "array is read-only",
+            },
+            {
+                "label": "shuffle_axis_out_of_bounds",
+                "method": "shuffle",
+                "x_kind": "array_int",
+                "x_shape": [2, 3],
+                "x_values": list(range(6)),
+                "axis": 2,
+                "expected_exception": "AxisError",
+                "expected_message": "axis 2 is out of bounds for array of dimension 2",
+            },
+            {
+                "label": "shuffle_zero_d",
+                "method": "shuffle",
+                "x_kind": "array_0d_int",
+                "x_value": 5,
+                "axis": 0,
+                "expected_exception": "TypeError",
+                "expected_message": "len() of unsized object",
+            },
+            {
+                "label": "shuffle_sequence_nonzero_axis",
+                "method": "shuffle",
+                "x_kind": "list_int",
+                "x_values": [1, 2, 3],
+                "axis": 1,
+                "expected_exception": "NotImplementedError",
+                "expected_message": "Axis argument is only supported on ndarray objects",
+            },
+            {
+                "label": "shuffle_tuple",
+                "method": "shuffle",
+                "x_kind": "tuple_int",
+                "x_value": [1, 2, 3],
+                "axis": 0,
+                "expected_exception": "TypeError",
+                "expected_message": "'tuple' object does not support item assignment",
+            },
+            {
+                "label": "permuted_out_not_ndarray",
+                "method": "permuted",
+                "x_kind": "array_int",
+                "x_shape": [2, 3],
+                "x_values": list(range(6)),
+                "axis": 1,
+                "out_kind": "list",
+                "expected_exception": "TypeError",
+                "expected_message": "out must be a numpy array",
+            },
+            {
+                "label": "permuted_out_shape_mismatch",
+                "method": "permuted",
+                "x_kind": "array_int",
+                "x_shape": [2, 3],
+                "x_values": list(range(6)),
+                "axis": 1,
+                "out_kind": "wrong_shape",
+                "out_shape": [2, 2],
+                "expected_exception": "ValueError",
+                "expected_message": "out must have the same shape as x",
+            },
+            {
+                "label": "permuted_out_readonly",
+                "method": "permuted",
+                "x_kind": "array_int",
+                "x_shape": [2, 3],
+                "x_values": list(range(6)),
+                "axis": 1,
+                "out_kind": "readonly_int",
+                "out_shape": [2, 3],
+                "expected_exception": "ValueError",
+                "expected_message": "out is read-only",
+            },
+            {
+                "label": "permuted_axis_out_of_bounds",
+                "method": "permuted",
+                "x_kind": "array_int",
+                "x_shape": [2, 3],
+                "x_values": list(range(6)),
+                "axis": 2,
+                "out_kind": "none",
+                "expected_exception": "AxisError",
+                "expected_message": "axis 2 is out of bounds for array of dimension 2",
+            },
+            {
+                "label": "permuted_scalar_axis_none",
+                "method": "permuted",
+                "x_kind": "array_0d_int",
+                "x_value": 5,
+                "axis": None,
+                "out_kind": "none",
+                "expected_exception": "TypeError",
+                "expected_message": "len() of unsized object",
+            },
+            {
+                "label": "permuted_scalar_axis0",
+                "method": "permuted",
+                "x_kind": "array_0d_int",
+                "x_value": 5,
+                "axis": 0,
+                "out_kind": "none",
+                "expected_exception": "AxisError",
+                "expected_message": "axis 0 is out of bounds for array of dimension 0",
+            },
+            {
+                "label": "permuted_out_unsafe_cast",
+                "method": "permuted",
+                "x_kind": "array_float",
+                "x_shape": [3],
+                "x_hex": [_hex_float(1.5), _hex_float(2.5), _hex_float(3.5)],
+                "axis": 0,
+                "out_kind": "int_same_shape",
+                "out_shape": [3],
+                "expected_exception": "TypeError",
+                "expected_message": (
+                    "Cannot cast array data from dtype('float64') to dtype('int64') "
+                    "according to the rule 'safe'"
+                ),
+            },
+        ]
+    )
+    return specs
+
+
+def capture_error_spec(label: str, method: str, params: dict) -> dict:
+    """Fill in exact exception type/message by running the call once."""
+    rng = np.random.Generator(np.random.PCG64(0))
+    try:
+        _sampling_error_call(rng, {"label": label, "method": method, **params})
+    except Exception as exc:  # noqa: BLE001 - record exact NumPy error
+        spec = {
+            "label": label,
+            "method": method,
+            **params,
+            "expected_exception": type(exc).__name__,
+            "expected_message": str(exc),
+        }
+        return spec
+    raise AssertionError(f"expected error for {label}, but call succeeded")
+
+
+def _sampling_a_from_spec(spec: dict):
+    kind = spec["a_kind"]
+    if kind == "int":
+        return spec["a_int"]
+    if kind == "none":
+        return None
+    if kind == "str":
+        return spec["a_str"]
+    if kind == "array_0d_float":
+        return np.array(_from_hex_float(spec["a_float_hex"]), dtype=np.float64)
+    if kind == "array":
+        dtype = np.float64 if spec["a_dtype"] == "float64" else np.int64
+        if dtype is np.float64:
+            vals = [_from_hex_float(x) for x in spec["a_hex"]]
+        else:
+            vals = list(spec["a_values"])
+        return np.array(vals, dtype=dtype).reshape(spec["a_shape"])
+    raise ValueError(f"unknown a_kind {kind!r}")
+
+
+def _sampling_p_from_spec(spec: dict):
+    if "p_hex" not in spec:
+        return None
+    vals = [_from_hex_float(x) for x in spec["p_hex"]]
+    source = spec.get("p_source_dtype", "float64")
+    if source == "float32":
+        return np.array(vals, dtype=np.float32)
+    if "p_shape" in spec:
+        return np.array(vals, dtype=np.float64).reshape(spec["p_shape"])
+    return np.array(vals, dtype=np.float64)
+
+
+def _sampling_size_from_json(size):
+    if isinstance(size, list):
+        return tuple(size)
+    return size
+
+
+def _sampling_error_call(rng: np.random.Generator, spec: dict) -> None:
+    method = spec["method"]
+    if method == "choice":
+        a = _sampling_a_from_spec(spec)
+        p = _sampling_p_from_spec(spec)
+        if "p_shape" in spec and p is not None:
+            pass
+        rng.choice(
+            a,
+            size=_sampling_size_from_json(spec["size"]),
+            replace=spec["replace"],
+            p=p,
+            axis=spec["axis"],
+            shuffle=spec["shuffle"],
+        )
+    elif method == "permutation":
+        kind = spec["x_kind"]
+        if kind == "float_scalar":
+            x = _from_hex_float(spec["x_float_hex"])
+        elif kind == "array_int":
+            x = np.array(spec["x_values"], dtype=np.int64).reshape(spec["x_shape"])
+        else:
+            raise ValueError(f"unknown permutation x_kind {kind!r}")
+        rng.permutation(x, axis=spec["axis"])
+    elif method == "shuffle":
+        kind = spec["x_kind"]
+        if kind == "array_int":
+            x = np.array(spec["x_values"], dtype=np.int64).reshape(spec["x_shape"])
+        elif kind == "readonly_array_int":
+            x = np.array(spec["x_values"], dtype=np.int64).reshape(spec["x_shape"])
+            x.flags.writeable = False
+        elif kind == "array_0d_int":
+            x = np.array(spec["x_value"], dtype=np.int64)
+        elif kind == "list_int":
+            x = list(spec["x_values"])
+        elif kind == "tuple_int":
+            x = tuple(spec["x_value"])
+        else:
+            raise ValueError(f"unknown shuffle x_kind {kind!r}")
+        rng.shuffle(x, axis=spec["axis"])
+    elif method == "permuted":
+        kind = spec["x_kind"]
+        if kind == "array_int":
+            x = np.array(spec["x_values"], dtype=np.int64).reshape(spec["x_shape"])
+        elif kind == "array_float":
+            x = np.array(
+                [_from_hex_float(v) for v in spec["x_hex"]], dtype=np.float64
+            ).reshape(spec["x_shape"])
+        elif kind == "array_0d_int":
+            x = np.array(spec["x_value"], dtype=np.int64)
+        else:
+            raise ValueError(f"unknown permuted x_kind {kind!r}")
+        out_kind = spec.get("out_kind", "none")
+        out = None
+        if out_kind == "list":
+            out = [0, 0]
+        elif out_kind == "wrong_shape":
+            out = np.zeros(spec["out_shape"], dtype=np.int64)
+        elif out_kind == "readonly_int":
+            out = np.zeros(spec["out_shape"], dtype=np.int64)
+            out.flags.writeable = False
+        elif out_kind == "int_same_shape":
+            out = np.zeros(spec["out_shape"], dtype=np.int64)
+        elif out_kind != "none":
+            raise ValueError(f"unknown out_kind {out_kind!r}")
+        rng.permuted(x, axis=spec["axis"], out=out)
+    else:
+        raise ValueError(f"unknown sampling error method {method!r}")
+
+
+def _validate_sampling_error_specs() -> list[dict]:
+    error_cases = []
+    for spec in _sampling_error_specs():
+        try:
+            _sampling_error_call(
+                np.random.Generator(np.random.PCG64(0)), spec
+            )
+        except Exception as exc:  # noqa: BLE001 - record/check exact NumPy error
+            actual_type = type(exc).__name__
+            actual_message = str(exc)
+        else:
+            raise AssertionError(
+                f"expected {spec['expected_exception']} for {spec['label']}, "
+                "but call succeeded"
+            )
+        if (
+            actual_type != spec["expected_exception"]
+            or actual_message != spec["expected_message"]
+        ):
+            raise AssertionError(
+                f"NumPy error mismatch for {spec['label']}: expected "
+                f"{spec['expected_exception']}: {spec['expected_message']!r}, "
+                f"got {actual_type}: {actual_message!r}"
+            )
+        error_cases.append(spec)
+    return error_cases
+
+
+def gen_sampling_vectors() -> tuple[dict, dict]:
+    if np.random.default_rng(42).bit_generator.__class__ is not np.random.PCG64:
+        raise AssertionError("default_rng no longer uses PCG64")
+    for seed in SAMPLING_SEEDS:
+        if (
+            np.random.default_rng(seed).bit_generator.state
+            != np.random.PCG64(seed).state
+        ):
+            raise AssertionError(
+                f"default_rng({seed}) state differs from Generator(PCG64({seed}))"
+            )
+
+    choice_uniform = _gen_choice_uniform_cases()
+    choice_array = _gen_choice_array_cases()
+    choice_axis = _gen_choice_axis_cases()
+    choice_weighted = _gen_choice_weighted_cases()
+    mixed_sequential = _gen_mixed_sequential_cases()
+    permutation_range = _gen_permutation_range_cases()
+    permutation_array = _gen_permutation_array_cases()
+    permutation_array_2d = _gen_permutation_array_2d_cases()
+    shuffle_array = _gen_shuffle_array_cases()
+    shuffle_sequential = _gen_shuffle_sequential_cases()
+    permuted = _gen_permuted_cases()
+    error_cases = _validate_sampling_error_specs()
+
+    sections = {
+        "choice_uniform": choice_uniform,
+        "choice_array": choice_array,
+        "choice_axis": choice_axis,
+        "choice_weighted": choice_weighted,
+        "mixed_sequential": mixed_sequential,
+        "permutation_range": permutation_range,
+        "permutation_array": permutation_array,
+        "permutation_array_2d": permutation_array_2d,
+        "shuffle_array": shuffle_array,
+        "shuffle_sequential": shuffle_sequential,
+        "permuted": permuted,
+    }
+
+    def count_values(case: dict) -> int:
+        if "output_values" in case:
+            return len(case["output_values"])
+        if "output_hex" in case:
+            return len(case["output_hex"])
+        if "calls" in case:
+            return sum(count_values(c) for c in case["calls"])
+        return 0
+
+    coverage = {}
+    for name, cases in sections.items():
+        if name.endswith("_sequential"):
+            coverage[name] = {"cases": len(cases), "calls": sum(len(c["calls"]) for c in cases)}
+        else:
+            coverage[name] = {
+                "cases": len(cases),
+                "values": sum(count_values(c) for c in cases),
+            }
+
+    api_contract_notes = {
+        "generator": (
+            "All vectors use np.random.Generator(np.random.PCG64(seed)) with "
+            "fresh seeds 0, 1, 42, 1234; default_rng(seed) is checked to match "
+            "PCG64 state for these seeds."
+        ),
+        "choice_algorithms": {
+            "replace_true_no_p": (
+                "idx = integers(0, pop_size, size=shape, dtype=int64): Lemire "
+                "bounded_uint64 fill; for pop_size <= 2**32 this consumes "
+                "PCG64 next_uint32 (with 32-bit cache)."
+            ),
+            "replace_false_no_p": (
+                "Floyd's algorithm using random_bounded_uint64(0, j, mask=0, "
+                "use_masked=0) for j = pop_size-size .. pop_size-1, then "
+                "optional _shuffle_int(size, 1) using the same Lemire bounded "
+                "draw when shuffle=True (shuffle=False skips that final "
+                "shuffle, and a full-size sample returns identity without "
+                "extra shuffle despite consuming draws)."
+            ),
+            "replace_false_large_population": (
+                "If pop_size > 10000 and size > pop_size // cutoff (cutoff=50 "
+                "when shuffle=True, 20 when shuffle=False), NumPy tail-shuffles "
+                "np.arange(pop_size) with _shuffle_int(first=max(pop_size-size,1)) "
+                "and takes the last size elements; covered by pop=10001 cases."
+            ),
+            "replace_true_with_p": (
+                "cdf = p.cumsum(); cdf /= cdf[-1]; draw size float64 uniforms "
+                "via next_double; idx = cdf.searchsorted(u, side='right'). "
+                "Different algorithm/stream from p=None even for uniform p."
+            ),
+            "replace_false_with_p": (
+                "Rejection resampling: repeatedly draw (size-n_uniq) next_double "
+                "values, zero already-selected p entries, recompute normalized "
+                "cdf, take cdf.searchsorted(..., side='right'), deduplicate via "
+                "np.unique(return_index=True) + sorted first-occurrence indices, "
+                "until n_uniq == size. Duplicate draws can consume extra words "
+                "(seed 1 p5_skew case exercises n_uniq retry)."
+            ),
+            "axis": (
+                "For ndarray a with ndim > 0, pop_size = a.shape[axis]; sampled "
+                "indices are applied with a.take(idx, axis=axis), inserting the "
+                "size shape at axis. Negative axes are normalized by ndarray "
+                "indexing/take. Out-of-bounds axis raises IndexError from "
+                "a.shape[axis] (not AxisError)."
+            ),
+        },
+        "permutation_algorithms": {
+            "integer_range": (
+                "permutation(int N): arr = np.arange(N); shuffle(arr). N<0 "
+                "likewise yields an empty array. N=0/1 consume no random words."
+            ),
+            "array": (
+                "permutation(array): 1D shuffles a copy in place via the 1D "
+                "fast-path Fisher-Yates using random_interval."
+            ),
+            "array_2d": (
+                "For ndim>1, permutes idx=np.arange(a.shape[axis]) with "
+                "shuffle(idx), then returns a with slices indexed by idx along "
+                "axis. This yields the same index permutation as shuffle(arr, "
+                "axis=axis) for the same seed/length (both use random_interval "
+                "for i = axis_len-1 .. 1)."
+            ),
+        },
+        "shuffle_algorithms": {
+            "fisher_yates": (
+                "1D ndarray fast path (_shuffle_raw_wrap, first=1): for i = "
+                "n-1 down to 1, j = random_interval(i), swap elements i and j. "
+                "random_interval uses next_uint32 with mask rejection for i <= "
+                "u32::MAX (and next_uint64 above); i=0 consumes no words."
+            ),
+            "2d_axis": (
+                "Non-1D ndarray: normalize axis, swapaxes(x, 0, axis), then "
+                "for i = len(x)-1 down to 1, j = random_interval(i), swap "
+                "slices i and j along axis. Swapping rows of the swapped array "
+                "swaps whole slices along axis (e.g. axis=1 permutes columns "
+                "consistently across all rows). Empty arrays are no-ops with "
+                "no draws."
+            ),
+            "sequence": (
+                "Python mutable sequences use untyped path: Axis must be 0; "
+                "for i = n-1 down to 1, j = random_interval(i), Python swap."
+            ),
+        },
+        "permuted_algorithms": {
+            "axis_none": (
+                "Copies x (order='K'), flattens in order='A' for C/F-contiguous "
+                "arrays (or makes a contiguous copy), then applies 1D shuffle "
+                "(first=1) using random_interval. Output has original shape."
+            ),
+            "axis": (
+                "Copies x, then independently shuffles every slice along axis "
+                "using _shuffle_raw_wrap(axlen, first=0): for i = axlen-1 down "
+                "to 0, j = random_interval(i), swap. Iteration over slices "
+                "follows NumPy's all-but-axis C-order iterator (for a C-order "
+                "2D array: axis=0 shuffles columns left-to-right, axis=1 "
+                "shuffles rows top-to-bottom)."
+            ),
+            "out": (
+                "out must be an ndarray with matching shape and writeable/"
+                "safe-cast fields; result is stored into and returns out. "
+                "Non-contiguous/strided views and F-order arrays are not "
+                "separately vectorized (noted as out of scope for this suite)."
+            ),
+        },
+        "p_validation": {
+            "tolerance": (
+                "p is cast to float64; validation is kahan_sum(p) with atol = "
+                "sqrt(float64 eps) = 1.4901161193847656e-8, or max(that, "
+                "sqrt(p.dtype eps)) when p is a floating ndarray (float32 "
+                "atol ~3.45e-4). Checks order: ndim==1 ('p must be "
+                "1-dimensional'), size match ('a and p must have same size'), "
+                "NaN in sum ('Probabilities contain NaN'), any p<0 "
+                "('Probabilities are not non-negative'), |sum-1|>atol (long "
+                "sum-to-1 message). -0.0 is accepted by p<0 check. For "
+                "replace=False, |sum-1| check precedes 'Fewer non-zero entries "
+                "in p than size'."
+            ),
+            "tolerance_cases": (
+                "p4_tol_low/high use sum deviations ~1.49e-8 (pass); "
+                "p5_f32_tol uses a float32 ndarray with ~1.0001e-4 deviation "
+                "(pass via larger float32 atol); error_cases include deviations "
+                "1.5e-8, 1e-7, all-zero, float32 out-of-tolerance."
+            ),
+            "choice_axis_note": (
+                "For array populations with p, p length is compared against "
+                "pop_size = a.shape[axis] (not total a.size); verified in "
+                "choice_axis weighted cases."
+            ),
+        },
+        "error_contracts": (
+            "Every error case records exact exception class name and message. "
+            "AxisError is numpy.exceptions.AxisError (class name 'AxisError')."
+        ),
+    }
+
+    obj = {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "Generator(PCG64(seed)) discrete sampling vectors for choice, "
+            "permutation, shuffle, and permuted. Integers are exact decimal "
+            "values; float64 inputs/outputs are exact Python float.hex() "
+            "strings. Every case records final PCG64 has_uint32/uinteger cache "
+            "fields; sequential sections record per-call cache fields."
+        ),
+        "api_contract_notes": api_contract_notes,
+        "coverage": coverage,
+        "cases": sections,
+        "error_cases": error_cases,
+    }
+    return obj, coverage
+
+
+def render_sampling_summary(obj: dict) -> str:
+    lines = [
+        "# `Generator` discrete sampling vector coverage",
+        "",
+        f"Generated by `generate_vectors.py` against NumPy {obj['numpy_version']}.",
+        "Source data: `vectors/sampling.json` (schema version "
+        f"{obj['schema_version']}).",
+        "",
+        "All cases use `np.random.Generator(np.random.PCG64(seed))` with fresh "
+        "seeds `0`, `1`, `42`, `1234` (plus seed 0 large-population choice "
+        "cases). Integer outputs are exact decimal values; float64 inputs and "
+        "outputs are exact `float.hex()` strings. Every case records the final "
+        "`has_uint32` / `uinteger` PCG64 cache fields; sequential sections "
+        "record them after each call.",
+        "",
+        "| Section | Cases | Output values / calls |",
+        "|---|---:|---:|",
+    ]
+    for name, info in obj["coverage"].items():
+        if "calls" in info:
+            lines.append(
+                f"| `{name}` | {info['cases']} sequences | {info['calls']} calls |"
+            )
+        else:
+            lines.append(f"| `{name}` | {info['cases']} | {info['values']} |")
+    lines += [
+        f"| `error_cases` | {len(obj['error_cases'])} | — |",
+        "",
+        "## Coverage",
+        "",
+        "- `choice_uniform`: scalar integer population, `p=None`, with/without "
+        "replacement, `size` scalar/tuple/`()`/`None`/0, full permutation "
+        "`replace=False`, `shuffle=True/False`, population 0 with size 0, "
+        "populations 1/5/10.",
+        "- `choice_array`: 1D `int64` and `float64` array populations, including "
+        "scalar (`size=None`) numpy-scalar output, empty size 0, empty "
+        "population with size 0, with/without replacement, `shuffle` flag, and "
+        "full-size `shuffle=False` identity.",
+        "- `choice_axis`: 2D `int64`/`float64` populations along `axis=0`, `1`, "
+        "`-1`, 2D `size=(2,2)`, `size=None`, and weighted `p` along each axis.",
+        "- `choice_weighted`: `p` sampling with replacement (cdf/searchsorted "
+        "over `next_double`), without replacement (rejection/dedup resampling, "
+        "including a seed-1 duplicate-retry case and full weighted "
+        "permutation), zero-probability entries, `p` sum tolerance boundary "
+        "cases (float64 ~1.49e-8 pass; float32 ~1e-4 pass via float32 atol), "
+        "`-0.0` probability, and large-population tail-shuffle heuristic "
+        "(`pop=10001`, both cutoffs).",
+        "- `permutation_range`: integer ranges `N=0,1,2,10,100`; outputs are "
+        "length-`N` permutations of `0..N-1`.",
+        "- `permutation_array`: 1D `int64`/`float64` arrays with `N=0,1,2,10,100`; "
+        "`int64` values `3i-7`, `float64` values `linspace(-2.5, 3.25, N)`.",
+        "- `permutation_array_2d`: 2D (`3x4`) arrays along axes `0`, `1`, `-1`.",
+        "- `shuffle_array`: 1D `int64`/`float64` arrays `N=0,1,2,10,100` plus 2D "
+        "`(2,3)` arrays along axes `0`, `1`, `-1`; verifies in-place mutation "
+        "and `None` return.",
+        "- `shuffle_sequential`: per-seed sequences of 9 `shuffle` calls mixing "
+        "1D, 2D, empty/1-element, int64/float64, sharing one PCG64 cache.",
+        "- `mixed_sequential`: per-seed sequences mixing choice (uniform, "
+        "unweighted no-replace, weighted no-replace), shuffle, permutation, "
+        "and permuted on one PCG64 state.",
+        "- `permuted`: 1D `int64`/`float64` sizes `0,1,2,10,100`, 2D `(3,4)` "
+        "along `axis=None,0,1,-1`, and `out=` cases; includes axis=None "
+        "flattening and independent slice shuffles.",
+        "",
+        "## Algorithms (NumPy 2.5.5 reference sources)",
+        "",
+        "- `choice` (`numpy/random/_generator.pyx`):",
+        "  - `p=None, replace=True`: `integers(0, pop_size, size=shape, "
+        "dtype=int64)` (Lemire bounded_uint64 fill, `next_uint32` path with "
+        "cache for small populations).",
+        "  - `p=None, replace=False`: Floyd's algorithm with a hash set, "
+        "`random_bounded_uint64(0, j, 0, 0)` for `j=pop-size..pop-1`, then "
+        "`_shuffle_int(size, 1)` when `shuffle=True` (also bounded/Lemire, not "
+        "`random_interval`). For `size=pop_size` Floyd inserts `j` each step; "
+        "with `shuffle=False` this returns identity after consuming draws.",
+        "  - Large-population branch (`pop_size > 10000` and `size > "
+        "pop_size//cutoff`, cutoff 50/20): tail shuffle of `arange(pop_size)` "
+        "via `_shuffle_int(first=max(pop-size,1))`.",
+        "  - `p` given: cast p to float64, validate (see below), then",
+        "    - replace=True: `cdf=p.cumsum(); cdf/=cdf[-1]; u=random(shape); "
+        "idx=cdf.searchsorted(u, side='right')`.",
+        "    - replace=False: rejection resampling loop; draw `(size-n_uniq)` "
+        "`next_double` values, zero used p entries, recompute normalized cdf, "
+        "searchsorted, `np.unique(..., return_index=True)` sorted indices, "
+        "accumulate unique indices until `size`.",
+        "- `permutation`: `N` int -> `arange(N)` then `shuffle`; array 1D -> "
+        "copy then 1D shuffle; array ndim>1 -> shuffle `arange(shape[axis])` "
+        "then take along axis.",
+        "- `shuffle`: 1D fast path `_shuffle_raw_wrap(first=1)`: for `i=n-1..1`, "
+        "`j=random_interval(i)`, swap. `random_interval` draws `next_uint32` "
+        "(or `next_uint64` above u32) masked to the next `2^k-1 >= i` with "
+        "rejection until `value <= i`; `i=0` returns 0 with no draw. 2D+ path "
+        "swapaxes(0,axis), then `i=len-1..1` swaps slices via `random_interval`.",
+        "- `permuted`: axis=None flattens order='A' and applies 1D shuffle "
+        "(`first=1`); axis given copies and independently shuffles each slice "
+        "along axis with `_shuffle_raw_wrap(first=0)`, iterating slices in "
+        "NumPy's all-but-axis C order. `out=` is verified for identity return "
+        "and optional safe casting restrictions.",
+        "",
+        "## Edge and error contracts",
+        "",
+        "- Population size 0: `choice(0, size=0)` succeeds (empty), "
+        "`choice(0, size=None/positive)` raises `ValueError: a must be a "
+        "positive integer unless no samples are taken`. Negative scalar `a` "
+        "behaves the same and `a=-1, size=0` is accepted.",
+        "- Empty array population: `size=0` succeeds; positive size raises "
+        "`ValueError: a cannot be empty unless no samples are taken` "
+        "(checked against `a.shape[axis]`).",
+        "- `replace=False` and `size > pop_size`: `ValueError: Cannot take a "
+        "larger sample than population when replace is False` (before `p` "
+        "non-zero validation).",
+        "- Negative `size`: `ValueError: negative dimensions are not allowed` "
+        "for both replace modes.",
+        "- `p` validation order/messages: `p must be 1-dimensional`; `a and p "
+        "must have same size`; `Probabilities contain NaN` (also triggered by "
+        "`+/-inf`, because the Kahan sum becomes NaN); `Probabilities are not "
+        "non-negative`; then sum tolerance message `Probabilities do not sum "
+        "to 1. See Notes section of docstring for more information.` "
+        "Tolerance is `abs(kahan_sum(p) - 1) <= atol` with `atol = "
+        "sqrt(float64 eps) = 1.4901161193847656e-8`, raised to "
+        "`sqrt(p.dtype eps)` (~3.45e-4) when `p` is a floating ndarray. "
+        "Successful boundary vectors use deviations ~1.49e-8 (float64) and "
+        "~1e-4 (float32); error vectors use 1.5e-8, 1e-7, all-zero, and a "
+        "float32 input whose sum is ~0.5. `-0.0` is not negative and is "
+        "accepted.",
+        "- `replace=False` with `p`: `Fewer non-zero entries in p than size` "
+        "when count(p>0) < size (checked after sum validation); `-0.0` counts "
+        "as zero.",
+        "- Scalar `a` must be an integer: `None`, `str`, or 0-d float ndarray "
+        "raise `ValueError: a must be a sequence or an integer, not ...`.",
+        "- Choice `axis` out of bounds on an array population raises "
+        "`IndexError: tuple index out of range` (because NumPy indexes "
+        "`a.shape[axis]` directly).",
+        "- `permutation`/`shuffle`/`permuted` invalid axes raise "
+        "`numpy.exceptions.AxisError` (class name `AxisError`). `shuffle` on a "
+        "read-only ndarray raises `ValueError: array is read-only`; on a 0-d "
+        "array `TypeError: len() of unsized object`; on a non-ndarray sequence "
+        "with non-zero axis `NotImplementedError: Axis argument is only "
+        "supported on ndarray objects`; immutable tuples raise `TypeError` on "
+        "item assignment.",
+        "- `permuted` `out=`: non-ndarray `TypeError: out must be a numpy "
+        "array`; wrong shape `ValueError: out must have the same shape as x`; "
+        "read-only `ValueError: out is read-only`; unsafe cast float64->int64 "
+        "`TypeError: Cannot cast array data from ... according to the rule "
+        "'safe'`.",
+        "- Negative integer `N` for `permutation(N)` returns an empty int64 "
+        "array (like `np.arange(N)`), while float scalar raises `AxisError: "
+        "axis 0 is out of bounds for array of dimension 0`.",
+        "",
+        "## Scope notes and caveats",
+        "",
+        "- `choice` output dtype for array populations follows `a.dtype` "
+        "(int64/float64); scalar population returns int64 (Python `int` when "
+        "`size=None`, numpy scalar when `a` is an array and `size=None`, 0-d "
+        "ndarray when `size=()`).",
+        "- `permuted` non-contiguous/strided views, F-order arrays, and "
+        "object dtypes are out of scope for this vector suite (noted as "
+        "algorithmic caveat; contiguous C-order paths and out= are covered).",
+        "- Python mutable-sequence `shuffle` vectors are not recorded "
+        "(ndarray int64/float64 paths cover the same Fisher-Yates draws); the "
+        "error contract for non-ndarray nonzero axis is recorded.",
+        "- All algorithms here are integer/exact-comparison based (no libm "
+        "transcendentals); `choice` with `p` uses float64 cumsum/division/"
+        "searchsorted which are deterministic IEEE-754 operations on the "
+        "pinned platform and mirrored independently in `verify_sampling.py`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output + manifest
 # ---------------------------------------------------------------------------
 
@@ -2146,12 +3749,14 @@ def generate_all() -> None:
     VECTORS_DIR.mkdir(parents=True, exist_ok=True)
     integers_dtypes_obj, per_dtype = gen_integers_dtypes_vectors()
     continuous_obj, _ = gen_continuous_vectors()
+    sampling_obj, _ = gen_sampling_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
         "integers_u64.json": gen_integers_u64_vectors(),
         "integers_dtypes.json": integers_dtypes_obj,
         "continuous.json": continuous_obj,
+        "sampling.json": sampling_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -2161,6 +3766,10 @@ def generate_all() -> None:
     )
     (VECTORS_DIR / "CONTINUOUS.md").write_text(
         render_continuous_summary(continuous_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "SAMPLING.md").write_text(
+        render_sampling_summary(sampling_obj),
         encoding="utf-8",
     )
 

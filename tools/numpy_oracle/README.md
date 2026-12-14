@@ -39,6 +39,8 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/INTEGERS_DTYPES.md` | Human-readable coverage summary generated alongside `integers_dtypes.json` (not part of the checksummed manifest) |
 | `vectors/continuous.json` | `Generator` continuous draws with `PCG64`: `random` (float64/float32 sizes 0/1/2/3/5/7/16/100 + scalar), `uniform`, `standard_normal` (float64/float32, Ziggurat fallback seeds, split-call 32-bit cache cases), `standard_exponential` (float64/float32), `normal`, `exponential`, `bytes` (tricky lengths incl. 0), derived float32 reference variants, exact cache-state fields, and expected-error contracts |
 | `vectors/CONTINUOUS.md` | Human-readable continuous-draw coverage, algorithm/FMA/libm caveats, and edge/error contract notes (not part of the checksummed manifest) |
+| `vectors/sampling.json` | `Generator` discrete sampling with `PCG64`: `choice` (uniform/weighted, with/without replacement, scalar/array/axis populations, `shuffle` flag, size/shape edge cases, large-population heuristic), `permutation` (integer ranges and int64/float64 arrays, 1D/2D axes), `shuffle` (1D/2D int64/float64, sequential cache sharing), `permuted` (axis=None/axis/out), and exact error contracts |
+| `vectors/SAMPLING.md` | Human-readable sampling coverage, NumPy Fisher-Yates/Floyd/weighted-choice algorithm notes, probability tolerance boundaries, and error contract summary (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator script's SHA-256, and the SHA-256/size of every vector
@@ -104,6 +106,36 @@ exact binary32 value widened to double hex), and every case records final
   a documented 1-ULP tolerance for those arithmetic formulas and a small ULP
   tolerance where transcendendentals contribute. See `vectors/CONTINUOUS.md`.
 
+For `sampling.json`, every case uses
+`np.random.Generator(np.random.PCG64(seed))` with seeds `0`, `1`, `42`, `1234`
+(plus seed 0 large-population `choice` cases). Integer outputs are exact
+decimal values; float64 inputs/outputs are exact `float.hex()` strings; every
+case records final `has_uint32`/`uinteger` PCG64 cache fields (and sequential
+sections record them after each call). Notable contracts:
+
+- `choice` without `p`: `replace=True` uses the Lemire `integers` path;
+  `replace=False` uses Floyd's hash-set algorithm with
+  `random_bounded_uint64` and an optional `_shuffle_int` (also Lemire) when
+  `shuffle=True`; full-size `shuffle=False` returns identity after consuming
+  draws. `pop_size > 10000` exercises NumPy's tail-shuffle heuristic.
+- `choice` with `p`: cast to float64 and validated with
+  `abs(kahan_sum(p)-1) <= atol`, where `atol=sqrt(float64 eps)` (~1.49e-8)
+  or `max(..., sqrt(p.dtype eps))` for floating ndarray `p` (~3.45e-4 for
+  float32). Weighted sampling uses `cumsum`/`searchsorted(side='right')`
+  (with rejection/dedup resampling when `replace=False`), not the unweighted
+  path.
+- `permutation`/`shuffle` use NumPy's Fisher-Yates with `random_interval`
+  (masked `next_uint32`/`next_uint64` rejection); `shuffle` on 2D+ arrays
+  swaps whole slices along `axis`. `permuted(axis=...)` independently shuffles
+  each slice in all-but-axis C iteration order.
+- Error cases record exact exception class name and message (`AxisError`
+  included), including population/size bounds, negative `size`, negative/
+  zero/NaN/Inf probabilities, probability sum tolerance failures,
+  `replace=False` non-zero-count errors, read-only/shape/cast issues for
+  `permuted(out=...)`, and axis errors.
+
+See `vectors/SAMPLING.md` for detailed algorithm and edge-case notes.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -139,4 +171,13 @@ cache-state checks, split-sequence checks, and exact error contracts):
 
 ```sh
 .venv/bin/python verify_continuous.py
+```
+
+Verify the discrete sampling vectors against the pinned Python/NumPy oracle
+(public API reproduction, independent raw-PCG64 mirrors of bounded Lemire,
+weighted cdf/searchsorted, `random_interval` Fisher-Yates, and `permuted`
+slice shuffles, sequential cache-state checks, and exact error contracts):
+
+```sh
+.venv/bin/python verify_sampling.py
 ```
