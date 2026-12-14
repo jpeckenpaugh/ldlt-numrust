@@ -144,7 +144,7 @@ fn validate_scale_f32(scale: f32) -> Result<(), ScaleError> {
 
 /// NumPy's `next_double`: `(next_uint64 >> 11) * 2^-53`.
 #[inline]
-fn next_double<B: BitGenerator>(bitgen: &mut B) -> f64 {
+pub(crate) fn next_double<B: BitGenerator>(bitgen: &mut B) -> f64 {
     ((bitgen.next_u64() >> 11) as f64) * (1.0 / 9007199254740992.0)
 }
 
@@ -155,7 +155,7 @@ fn next_float<B: BitGenerator>(bitgen: &mut B) -> f32 {
 }
 
 /// NumPy's `random_standard_normal` (stateless Marsaglia-Tsang Ziggurat).
-fn standard_normal_f64<B: BitGenerator>(bitgen: &mut B) -> f64 {
+pub(crate) fn standard_normal_f64<B: BitGenerator>(bitgen: &mut B) -> f64 {
     loop {
         let r = bitgen.next_u64();
         let idx = (r & 0xff) as usize;
@@ -230,7 +230,7 @@ fn standard_normal_f32<B: BitGenerator>(bitgen: &mut B) -> f32 {
 }
 
 /// NumPy's `random_standard_exponential` (`zig` Ziggurat).
-fn standard_exponential_f64<B: BitGenerator>(bitgen: &mut B) -> f64 {
+pub(crate) fn standard_exponential_f64<B: BitGenerator>(bitgen: &mut B) -> f64 {
     loop {
         let mut ri = bitgen.next_u64();
         ri >>= 3;

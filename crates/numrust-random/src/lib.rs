@@ -19,6 +19,7 @@
 
 mod bit_generator;
 mod continuous;
+mod discrete;
 mod fma;
 mod generator;
 mod integers;
@@ -30,6 +31,7 @@ mod ziggurat_constants;
 
 pub use bit_generator::BitGenerator;
 pub use continuous::{ScaleError, UniformError};
+pub use discrete::DiscreteError;
 pub use generator::Generator;
 pub use integers::{BoundedError, Integer, IntegerError};
 pub use pcg64::PCG64;

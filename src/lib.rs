@@ -29,6 +29,7 @@
 #[cfg(feature = "random")]
 pub use numrust_random::{
     sample_count_from_dims, validate_probabilities, validate_probabilities_with_ndim, BitGenerator,
-    BoundedError, Choice2dGeometry, ChoiceOptions, ChoiceScratch, Generator, Integer, IntegerError,
-    ProbabilityPrecision, SamplingError, ScaleError, SeedError, SeedSequence, UniformError, PCG64,
+    BoundedError, Choice2dGeometry, ChoiceOptions, ChoiceScratch, DiscreteError, Generator,
+    Integer, IntegerError, ProbabilityPrecision, SamplingError, ScaleError, SeedError,
+    SeedSequence, UniformError, PCG64,
 };

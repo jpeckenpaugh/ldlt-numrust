@@ -1,4 +1,4 @@
-//! Software `exp` and `log1p` used by the Ziggurat distributions.
+//! Software deterministic math helpers used by the `Generator` distributions.
 //!
 //! NumPy 2.5.5 calls the platform libm (`exp`, `log1p`, `expf`, `log1pf`) in
 //! the rare rejection and tail branches of `random_standard_normal` and
@@ -13,6 +13,11 @@
 //!   the atanh series.
 //! * Float32 variants compute in `f64` and round once to `f32`, giving
 //!   correctly-rounded-or-nearly-so results relative to `expf`/`log1pf`.
+//!
+//! Additional helpers used by discrete distributions: `sqrt` (correctly
+//! rounded via exact integer square root), `floor`, `ceil`, `fabs`, `log`,
+//! `expm1` (degree-25 series on `|x| <= 1`), and `pow` (`exp(y*log(x))` with
+//! exact special cases).
 //!
 //! Accuracy policy (documented in `continuous.rs` as well): libm-dependent
 //! Ziggurat tail/rejection values are compared to the macOS arm64 NumPy
@@ -122,8 +127,8 @@ pub(crate) fn exp_f32(x: f32) -> f32 {
 }
 
 /// `log(u)` for positive finite `u`, using mantissa reduction and the atanh
-/// series. Internal helper for [`log1p_f64`].
-fn log_f64(u: f64) -> f64 {
+/// series. Internal helper for [`log_f64`] and [`log1p_f64`].
+fn log_f64_positive(u: f64) -> f64 {
     debug_assert!(u > 0.0 && u.is_finite());
     let bits = u.to_bits();
     let raw_exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
@@ -237,13 +242,285 @@ pub(crate) fn log1p_f64(x: f64) -> f64 {
     let s = 1.0 + x;
     let bb = s - 1.0;
     let err = (1.0 - (s - bb)) + (x - bb);
-    log_f64(s) + err / s
+    log_f64_positive(s) + err / s
 }
 
 /// Pure-Rust `log1p` for f32 (computed in f64, rounded once to f32).
 #[inline]
 pub(crate) fn log1p_f32(x: f32) -> f32 {
     log1p_f64(x as f64) as f32
+}
+
+/// Pure-Rust `log` for f64.
+///
+/// Follows IEEE-754 special cases (`log(0) = -inf`, `log(negative) = NaN`,
+/// `log(+inf) = +inf`, NaN propagates) and uses [`log_f64_positive`] for
+/// finite positive inputs.
+pub(crate) fn log_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x < 0.0 {
+        return f64::NAN;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    log_f64_positive(x)
+}
+
+/// Pure-Rust `fabs`.
+#[inline]
+pub(crate) fn abs_f64(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff)
+}
+
+/// Integer square root `floor(sqrt(n))` for a 128-bit input. Used by
+/// [`sqrt_f64`] to obtain a correctly rounded IEEE-754 square root without
+/// relying on a platform libm.
+fn isqrt_u128(n: u128) -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    let bits = 128 - n.leading_zeros();
+    let mut x: u128 = 1u128 << bits.div_ceil(2);
+    loop {
+        let y = (x + n / x) >> 1;
+        if y >= x {
+            return x as u64;
+        }
+        x = y;
+    }
+}
+
+/// Pure-Rust correctly rounded IEEE-754 `sqrt` for f64.
+///
+/// The significand is extracted exactly and an integer square root is taken
+/// with guard/round/sticky bits, so every finite nonnegative input returns the
+/// same bit pattern as hardware `sqrt`.
+pub(crate) fn sqrt_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == 0.0 {
+        return x;
+    }
+    if x < 0.0 {
+        return f64::NAN;
+    }
+    if x == f64::INFINITY {
+        return x;
+    }
+
+    let bits = x.to_bits();
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & 0x000f_ffff_ffff_ffff;
+    let (mut m, mut e) = if raw_exp == 0 {
+        (frac, -1074)
+    } else {
+        (frac | (1u64 << 52), raw_exp - 1075)
+    };
+    while m < (1u64 << 52) {
+        m <<= 1;
+        e -= 1;
+    }
+    if (e & 1) != 0 {
+        m <<= 1;
+        e -= 1;
+    }
+    let mut k = e / 2;
+
+    // m has 53 or 54 bits; floor(sqrt(m) * 2^27) has 54 bits.
+    let n = (m as u128) << 54;
+    let q = isqrt_u128(n);
+    let rem = n - (q as u128) * (q as u128);
+    let lsb = q & 1;
+    let mut sig = q >> 1;
+    let round_up = lsb == 1 && (rem != 0 || (sig & 1) == 1);
+    if round_up {
+        sig += 1;
+        if sig == (1u64 << 53) {
+            sig >>= 1;
+            k += 1;
+        }
+    }
+
+    // Finite f64 sqrt results always lie in the normal range.
+    let exp_bits = (k + 1049) as u64;
+    f64::from_bits((exp_bits << 52) | (sig & 0x000f_ffff_ffff_ffff))
+}
+
+/// Pure-Rust `floor`.
+pub(crate) fn floor_f64(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
+        return x;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    if exp >= 52 {
+        return x;
+    }
+    if exp < 0 {
+        return if x < 0.0 { -1.0 } else { 0.0 };
+    }
+    let frac_mask = (1u64 << (52 - exp)) - 1;
+    if bits & frac_mask == 0 {
+        return x;
+    }
+    let truncated = f64::from_bits(bits & !frac_mask);
+    if x < 0.0 {
+        truncated - 1.0
+    } else {
+        truncated
+    }
+}
+
+/// Pure-Rust `ceil`.
+pub(crate) fn ceil_f64(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
+        return x;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    if exp >= 52 {
+        return x;
+    }
+    if exp < 0 {
+        return if x > 0.0 { 1.0 } else { -0.0 };
+    }
+    let frac_mask = (1u64 << (52 - exp)) - 1;
+    if bits & frac_mask == 0 {
+        return x;
+    }
+    let truncated = f64::from_bits(bits & !frac_mask);
+    if x > 0.0 {
+        truncated + 1.0
+    } else {
+        truncated
+    }
+}
+
+/// Pure-Rust `expm1` for f64.
+///
+/// Uses a degree-25 Horner series for `|x| <= 1` to avoid cancellation near
+/// zero, and `exp(x) - 1` elsewhere.
+pub(crate) fn expm1_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == f64::INFINITY {
+        return x;
+    }
+    if x == f64::NEG_INFINITY {
+        return -1.0;
+    }
+    if x == 0.0 {
+        return x;
+    }
+    if abs_f64(x) <= 1.0 {
+        const COEFFS: [f64; 25] = [
+            1.0,
+            0.5,
+            0.16666666666666666,
+            0.041666666666666664,
+            0.008333333333333333,
+            0.001388888888888889,
+            0.0001984126984126984,
+            2.48015873015873e-05,
+            2.7557319223985893e-06,
+            2.755731922398589e-07,
+            2.505210838544172e-08,
+            2.08767569878681e-09,
+            1.6059043836821613e-10,
+            1.1470745597729725e-11,
+            7.647163731819816e-13,
+            4.779477332387385e-14,
+            2.8114572543455206e-15,
+            1.5619206968586225e-16,
+            8.22063524662433e-18,
+            4.110317623312165e-19,
+            1.9572941063391263e-20,
+            8.896791392450574e-22,
+            3.8681701706306835e-23,
+            1.6117375710961184e-24,
+            6.446950284384474e-26,
+        ];
+        let mut p = COEFFS[24];
+        let mut i = 23;
+        loop {
+            p = p * x + COEFFS[i];
+            if i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+        x * p
+    } else {
+        exp_f64(x) - 1.0
+    }
+}
+
+fn is_odd_f64_integer(y: f64) -> bool {
+    if !y.is_finite() || floor_f64(y) != y || abs_f64(y) >= 9007199254740992.0 {
+        return false;
+    }
+    (y as i64) & 1 != 0
+}
+
+/// Pure-Rust `pow` for f64, computed as `exp(y * log(x))` for positive bases
+/// (with exact special cases for `y = 0, 1, 2, 0.5` and IEEE signed-zero,
+/// infinity, and negative-base integer-exponent rules).
+pub(crate) fn pow_f64(x: f64, y: f64) -> f64 {
+    if y == 0.0 {
+        return 1.0;
+    }
+    if x == 1.0 {
+        return 1.0;
+    }
+    if y == 1.0 {
+        return x;
+    }
+    if y == 2.0 {
+        return x * x;
+    }
+    if y == 0.5 {
+        return sqrt_f64(x);
+    }
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        let neg = x.is_sign_negative() && is_odd_f64_integer(y);
+        return if y > 0.0 {
+            if neg {
+                -0.0
+            } else {
+                0.0
+            }
+        } else if neg {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    if x < 0.0 {
+        if floor_f64(y) != y {
+            return f64::NAN;
+        }
+        let r = pow_positive(abs_f64(x), y);
+        return if is_odd_f64_integer(y) { -r } else { r };
+    }
+    pow_positive(x, y)
+}
+
+fn pow_positive(x: f64, y: f64) -> f64 {
+    if x == f64::INFINITY {
+        return if y > 0.0 { f64::INFINITY } else { 0.0 };
+    }
+    exp_f64(y * log_f64_positive(x))
 }
 
 #[cfg(test)]
@@ -316,6 +593,122 @@ mod tests {
         assert!(log1p_f64(f64::NAN).is_nan());
         // Signed zero preservation.
         assert!(log1p_f64(-0.0).is_sign_negative());
+    }
+
+    #[test]
+    fn sqrt_floor_ceil_are_bit_exact_against_std() {
+        let specials = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            2.0,
+            0.5,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            -0.5,
+            -1.5,
+            1.5,
+            2.5,
+            -2.5,
+            4503599627370495.5,
+        ];
+        for x in specials {
+            let exp_sqrt = std::primitive::f64::sqrt(x);
+            let got_sqrt = sqrt_f64(x);
+            if exp_sqrt.is_nan() {
+                assert!(got_sqrt.is_nan(), "sqrt({x})");
+            } else {
+                assert_eq!(got_sqrt.to_bits(), exp_sqrt.to_bits(), "sqrt({x})");
+            }
+            assert_eq!(
+                floor_f64(x).to_bits(),
+                std::primitive::f64::floor(x).to_bits(),
+                "floor({x})"
+            );
+            assert_eq!(
+                ceil_f64(x).to_bits(),
+                std::primitive::f64::ceil(x).to_bits(),
+                "ceil({x})"
+            );
+        }
+
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        for _ in 0..20_000 {
+            let r = next_u64(&mut state);
+            // Random finite positive values across the full exponent range.
+            let exp = r % 2046;
+            let mant = next_u64(&mut state) & 0x000f_ffff_ffff_ffff;
+            let x = f64::from_bits((exp << 52) | mant);
+            let expected = std::primitive::f64::sqrt(x);
+            assert_eq!(sqrt_f64(x).to_bits(), expected.to_bits(), "sqrt({x:e})");
+            let t = r as f64 / u64::MAX as f64;
+            let signed = (t * 2.0 - 1.0) * (1.0e9);
+            assert_eq!(floor_f64(signed), std::primitive::f64::floor(signed));
+            assert_eq!(ceil_f64(signed), std::primitive::f64::ceil(signed));
+        }
+    }
+
+    #[test]
+    fn log_expm1_pow_match_std_libm_within_documented_ulp() {
+        let mut state = 0x1319_8a2e_0370_7344u64;
+        for _ in 0..20_000 {
+            let r = next_u64(&mut state);
+            let exp = r % 2046;
+            let mant = next_u64(&mut state) & 0x000f_ffff_ffff_ffff;
+            let x = f64::from_bits((exp << 52) | mant);
+            let expected = std::primitive::f64::ln(x);
+            let got = log_f64(x);
+            let ulp = ulp_diff_f64(got, expected);
+            assert!(ulp <= 4, "log({x:e}): {got:e} vs {expected:e} diff {ulp}");
+
+            let r2 = next_u64(&mut state);
+            let t = r2 as f64 / u64::MAX as f64;
+            let signed = (t * 2.0 - 1.0) * 2.0;
+            let expected_m1 = std::primitive::f64::exp_m1(signed);
+            let got_m1 = expm1_f64(signed);
+            let ulp = ulp_diff_f64(got_m1, expected_m1);
+            assert!(
+                ulp <= 4,
+                "expm1({signed}): {got_m1:e} vs {expected_m1:e} diff {ulp}"
+            );
+        }
+
+        let pow_cases = [
+            (0.5, 2.0),
+            (0.25, 2.0),
+            (0.3, 10.0),
+            (0.7, 1.0 / 5.25),
+            (0.1, 3.0),
+            (2.0, 0.5),
+            (10.0, -2.0),
+            (1.5, 3.5),
+            (-2.0, 3.0),
+            (-2.0, 2.5),
+            (0.0, 0.0),
+            (0.0, 2.0),
+            (-0.0, 3.0),
+            (f64::INFINITY, 2.0),
+        ];
+        for (x, y) in pow_cases {
+            let expected = std::primitive::f64::powf(x, y);
+            let got = pow_f64(x, y);
+            if expected.is_nan() {
+                assert!(got.is_nan(), "pow({x}, {y})");
+            } else if expected.is_infinite() {
+                assert_eq!(got, expected, "pow({x}, {y})");
+            } else {
+                let ulp = ulp_diff_f64(got, expected);
+                assert!(
+                    ulp <= 16,
+                    "pow({x}, {y}): {got:e} vs {expected:e} diff {ulp}"
+                );
+            }
+        }
     }
 
     fn next_u64(state: &mut u64) -> u64 {
