@@ -26,6 +26,7 @@ mod discrete;
 mod fma;
 mod generator;
 mod integers;
+mod legacy;
 mod math;
 mod mt19937;
 mod pcg64;
@@ -41,6 +42,9 @@ pub use continuous::{ScaleError, UniformError};
 pub use discrete::DiscreteError;
 pub use generator::Generator;
 pub use integers::{BoundedError, Integer, IntegerError};
+pub use legacy::{
+    LegacyChoiceOptions, LegacyError, LegacyRandomState, LegacySeedError, LegacyState, RandomState,
+};
 pub use mt19937::MT19937;
 pub use pcg64::PCG64;
 pub use pcg64dxsm::PCG64DXSM;

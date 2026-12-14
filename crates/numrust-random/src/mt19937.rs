@@ -50,6 +50,73 @@ impl MT19937 {
         Self { key, pos: N - 1 }
     }
 
+    /// Legacy `RandomState(seed)` direct seeding (`init_genrand` /
+    /// `mt19937_seed`): `key[0] = seed`, recurrence with `+ i`, `pos = 624`.
+    pub(crate) fn from_legacy_seed(seed: u32) -> Self {
+        let mut key = [0u32; N];
+        key[0] = seed;
+        for i in 1..N {
+            key[i] = 1_812_433_253u32
+                .wrapping_mul(key[i - 1] ^ (key[i - 1] >> 30))
+                .wrapping_add(i as u32);
+        }
+        Self { key, pos: N }
+    }
+
+    /// Legacy `RandomState(array_seed)` seeding (`mt19937_init_by_array`).
+    ///
+    /// `init_key` must be non-empty.
+    pub(crate) fn from_legacy_array(init_key: &[u32]) -> Self {
+        debug_assert!(!init_key.is_empty());
+        Self::from_legacy_array_with(init_key.len(), |j| init_key[j])
+    }
+
+    /// Legacy `init_by_array` seeding with an indexable seed accessor.
+    ///
+    /// This supports arbitrarily long seed sequences without allocating.
+    pub(crate) fn from_legacy_array_with<F: Fn(usize) -> u32>(
+        key_length: usize,
+        key_at: F,
+    ) -> Self {
+        debug_assert!(key_length > 0);
+        let mut key = [0u32; N];
+        key[0] = 19_650_218u32;
+        for i in 1..N {
+            key[i] = 1_812_433_253u32
+                .wrapping_mul(key[i - 1] ^ (key[i - 1] >> 30))
+                .wrapping_add(i as u32);
+        }
+        let mut i = 1usize;
+        let mut j = 0usize;
+        let k = if N > key_length { N } else { key_length };
+        for _ in 0..k {
+            let mixed = key[i - 1] ^ (key[i - 1] >> 30);
+            key[i] = (key[i] ^ mixed.wrapping_mul(1_664_525u32))
+                .wrapping_add(key_at(j))
+                .wrapping_add(j as u32);
+            i += 1;
+            j += 1;
+            if i >= N {
+                key[0] = key[N - 1];
+                i = 1;
+            }
+            if j >= key_length {
+                j = 0;
+            }
+        }
+        for _ in 0..(N - 1) {
+            let mixed = key[i - 1] ^ (key[i - 1] >> 30);
+            key[i] = (key[i] ^ mixed.wrapping_mul(1_566_083_941u32)).wrapping_sub(i as u32);
+            i += 1;
+            if i >= N {
+                key[0] = key[N - 1];
+                i = 1;
+            }
+        }
+        key[0] = 0x8000_0000u32;
+        Self { key, pos: N }
+    }
+
     /// Reconstruct from raw state, matching NumPy's `state` setter.
     ///
     /// `pos` must be in `0..=624`; otherwise returns

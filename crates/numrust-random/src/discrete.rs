@@ -413,7 +413,7 @@ fn poisson_ptrs<B: BitGenerator>(bitgen: &mut B, lam: f64) -> i64 {
 }
 
 /// NumPy's `random_poisson`.
-fn poisson_sample<B: BitGenerator>(bitgen: &mut B, lam: f64) -> i64 {
+pub(crate) fn poisson_sample<B: BitGenerator>(bitgen: &mut B, lam: f64) -> i64 {
     if lam >= 10.0 {
         poisson_ptrs(bitgen, lam)
     } else if lam == 0.0 {
