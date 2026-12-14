@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/numrust-random"]
+resolver = "2"
+
 [package]
 name = "numrust"
 version = "0.1.0"
@@ -15,4 +19,9 @@ categories = ["no-std", "algorithms"]
 name = "numrust"
 path = "src/lib.rs"
 
+[features]
+default = ["random"]
+random = ["dep:numrust-random"]
+
 [dependencies]
+numrust-random = { version = "0.1.0", path = "crates/numrust-random", optional = true }

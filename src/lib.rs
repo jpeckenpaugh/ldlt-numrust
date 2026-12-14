@@ -26,10 +26,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-mod integers;
-mod pcg64;
-mod seed_sequence;
-
-pub use integers::BoundedError;
-pub use pcg64::PCG64;
-pub use seed_sequence::{SeedError, SeedSequence};
+#[cfg(feature = "random")]
+pub use numrust_random::{BoundedError, PCG64, SeedError, SeedSequence};
