@@ -188,6 +188,11 @@ impl BitGenerator for PCG64 {
     }
 
     #[inline]
+    fn supports_advance(&self) -> bool {
+        true
+    }
+
+    #[inline]
     fn advance(&mut self, delta: u128) {
         PCG64::advance(self, delta)
     }

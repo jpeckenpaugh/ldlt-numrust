@@ -142,10 +142,11 @@ fn validate_scale_f32(scale: f32) -> Result<(), ScaleError> {
     }
 }
 
-/// NumPy's `next_double`: `(next_uint64 >> 11) * 2^-53`.
+/// NumPy's `next_double`: delegates to the bit generator (64-bit generators
+/// use `(next_uint64 >> 11) * 2^-53`; MT19937 uses its legacy 53-bit split).
 #[inline]
 pub(crate) fn next_double<B: BitGenerator>(bitgen: &mut B) -> f64 {
-    ((bitgen.next_u64() >> 11) as f64) * (1.0 / 9007199254740992.0)
+    bitgen.next_double()
 }
 
 /// NumPy's `next_float`: `(next_uint32 >> 8) * 2^-24`.

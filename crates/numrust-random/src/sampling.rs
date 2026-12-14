@@ -382,10 +382,10 @@ fn random_interval<B: BitGenerator>(bitgen: &mut B, maximum: usize) -> usize {
     }
 }
 
-/// NumPy's `next_double`: `(next_uint64 >> 11) * 2^-53`.
+/// NumPy's `next_double`: delegates to the bit generator's `next_double`.
 #[inline]
 fn next_double<B: BitGenerator>(bitgen: &mut B) -> f64 {
-    ((bitgen.next_u64() >> 11) as f64) * (1.0 / 9_007_199_254_740_992.0)
+    bitgen.next_double()
 }
 
 /// `numpy.searchsorted(cdf, value, side="right")` on a sorted slice: index of

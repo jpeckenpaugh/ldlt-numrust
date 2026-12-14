@@ -30,6 +30,6 @@
 pub use numrust_random::{
     sample_count_from_dims, validate_probabilities, validate_probabilities_with_ndim, BitGenerator,
     BoundedError, Choice2dGeometry, ChoiceOptions, ChoiceScratch, DiscreteError, Generator,
-    Integer, IntegerError, ProbabilityPrecision, SamplingError, ScaleError, SeedError,
-    SeedSequence, UniformError, PCG64,
+    Integer, IntegerError, Philox, ProbabilityPrecision, SamplingError, ScaleError, SeedError,
+    SeedSequence, SpawnError, StateError, UniformError, MT19937, PCG64, PCG64DXSM, SFC64,
 };
