@@ -286,6 +286,118 @@ fn pcg64_next_u32_pairs_match_c_layout() {
 }
 
 #[test]
+fn integers_u64_matches_numpy() {
+    // np.random.default_rng(seed).integers(low, high, size, dtype=np.uint64)
+    let cases: &[(u64, u64, u128, &[u64])] = &[
+        (
+            0,
+            1,
+            2_147_483_647,
+            &[
+                1826701614, 1367864807, 1097657232, 579362556, 661058652, 87989973, 161576975,
+                35492827,
+            ],
+        ),
+        (
+            1,
+            1,
+            2_147_483_647,
+            &[
+                1016164991, 1099128569, 1621709874, 2041105244, 74845287, 309580411, 1767258088,
+                2037209174,
+            ],
+        ),
+        (
+            42,
+            1,
+            2_147_483_647,
+            &[
+                191664964, 1662057957, 1405681632, 942484272, 929893138, 1843824992, 184566855,
+                1497586438,
+            ],
+        ),
+        // width > u32::MAX -> Lemire64 path
+        (
+            7,
+            1,
+            (1u128 << 33) + 123,
+            &[5369529249, 7707007975, 6663089438, 1934515060],
+        ),
+        // width == u32::MAX -> next_u32 direct path
+        (
+            3,
+            0,
+            1u128 << 32,
+            &[3485385464, 367860371, 770692085, 1017093381],
+        ),
+        // high == 2^64, nonzero low
+        (
+            9,
+            10,
+            1u128 << 64,
+            &[
+                16053264345985615650,
+                5290843651973776423,
+                11126119562532529089,
+                14342972236214999802,
+            ],
+        ),
+        // range of one value consumes no random bits
+        (5, 5, 6, &[5, 5, 5, 5]),
+        // width == u64::MAX -> next_u64 direct path
+        (
+            0,
+            0,
+            1u128 << 64,
+            &[
+                11749869230777074271,
+                4976686463289251617,
+                755828109848996024,
+                304881062738325533,
+            ],
+        ),
+        // large low and high -> Lemire64 path
+        (
+            123,
+            1u64 << 40,
+            (1u128 << 63) + 7,
+            &[
+                6293585444036500455,
+                496412320150248186,
+                2032461945799165539,
+                1700530699975070914,
+            ],
+        ),
+    ];
+    for &(seed, low, high, expected) in cases {
+        let mut rng = PCG64::new(seed);
+        let mut out = [0u64; 8];
+        let out = &mut out[..expected.len()];
+        rng.integers_u64(low, high, out, false).unwrap();
+        assert_eq!(out, expected, "seed={seed} low={low} high={high}");
+    }
+}
+
+#[test]
+fn integers_u64_rejects_invalid_ranges() {
+    use ldlt_numrust::BoundedError;
+    let mut rng = PCG64::new(0);
+    let mut out = [0u64; 1];
+    assert_eq!(
+        rng.integers_u64(5, 5, &mut out, false),
+        Err(BoundedError::EmptyRange)
+    );
+    assert_eq!(
+        rng.integers_u64(10, 9, &mut out, false),
+        Err(BoundedError::EmptyRange)
+    );
+    assert_eq!(
+        rng.integers_u64(0, (1u128 << 64) + 1, &mut out, false),
+        Err(BoundedError::HighTooLarge)
+    );
+}
+
+#[test]
 fn pcg64_advance_matches_numpy() {
     let mut rng = PCG64::new(42);
     rng.advance(123_456_789_012_345_678_901_234_567_890);

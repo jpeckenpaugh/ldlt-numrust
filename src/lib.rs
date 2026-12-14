@@ -18,15 +18,18 @@
 //! assert_eq!(rng.next_u64(), 0xa30febcfd9c2825f);
 //! ```
 //!
-//! Scope: this crate ports seeding and raw bit generation (`next_u64`,
-//! `next_u32`, state access, `advance`). NumPy's `Generator`, distributions,
-//! and bounded-integer sampling are not included.
+//! Scope: this crate ports seeding, raw bit generation (`next_u64`,
+//! `next_u32`, state access, `advance`), and `Generator.integers(..., dtype=uint64)`
+//! bounded sampling (Lemire and masked paths). Other NumPy distributions are
+//! not included.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod integers;
 mod pcg64;
 mod seed_sequence;
 
+pub use integers::BoundedError;
 pub use pcg64::PCG64;
 pub use seed_sequence::{SeedError, SeedSequence};
