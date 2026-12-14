@@ -1,4 +1,7 @@
-# numrust
+# ldlt-numrust
+
+GitHub repository: <https://github.com/jpeckenpaugh/ldlt-numrust>  
+crates.io package: [`numrust`](https://crates.io/crates/numrust)
 
 A `no_std`, zero-dependency, `unsafe`-free Rust port of NumPy's
 `SeedSequence`, `PCG64` bit generator, and `Generator.integers(...,
