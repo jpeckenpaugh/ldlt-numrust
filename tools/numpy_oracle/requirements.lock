@@ -1,0 +1,5 @@
+# Exact lockfile for the offline oracle tooling.
+# Regenerate only as part of an explicit NumPy version bump:
+#   python -m pip install -r requirements.txt
+#   python -m pip freeze > requirements.lock
+numpy==2.5.5

@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "numpy_version": "2.5.5",
+  "raw_streams": [
+    {
+      "seed_u64": 0,
+      "state_hex": "0x1aa1b5345996452d09585eb7a69561e3",
+      "inc_hex": "0x418ddadb3af71a82588133bc447873a9",
+      "raw_u64_hex": [
+        "0xa30febcfd9c2825f",
+        "0x4510bdf882d9d721",
+        "0x0a7d3da94ecde8b8",
+        "0x043b27b61342f01d",
+        "0xd0327a782cde513b"
+      ]
+    },
+    {
+      "seed_u64": 1,
+      "state_hex": "0x9c5b484bfedb756c2a6e7d6f320fbc7e",
+      "inc_hex": "0x922af2da2645f895a19857b95740937b",
+      "raw_u64_hex": [
+        "0x8306bdf37922e4ff",
+        "0xf35196bbc152a866",
+        "0x24e7a4f608ec18cd",
+        "0xf2dab0aed2ac6fd2",
+        "0x4fd42fa03fcd72a9"
+      ]
+    },
+    {
+      "seed_u64": 42,
+      "state_hex": "0xcea44f6798798f2aacbc7c9d68860ac8",
+      "inc_hex": "0xfa505436c9a8416e66caf2e28d25abff",
+      "raw_u64_hex": [
+        "0xc621fbcd16d92688",
+        "0x705a5661a791ffc1",
+        "0xdbcd12c26eda1624",
+        "0xb286b60e1600888d",
+        "0x181c01b5339381eb"
+      ]
+    },
+    {
+      "seed_u64": 1234,
+      "state_hex": "0x160ad84006fe21eaf69b873d9fe45409",
+      "inc_hex": "0x50c8fb163c7cea4ed0f51ce6006e4325",
+      "raw_u64_hex": [
+        "0xfa08fef3fab6bbba",
+        "0x615481f7fce9ac81",
+        "0xec59dd7c2bde3cb4",
+        "0x42fe46521ada3e8e",
+        "0x51b0584623871e84"
+      ]
+    }
+  ],
+  "u32_split_seed_0": [
+    {
+      "raw_u64_hex": "0xa30febcfd9c2825f",
+      "low_u32": 3653403231,
+      "high_u32": 2735729615
+    },
+    {
+      "raw_u64_hex": "0x4510bdf882d9d721",
+      "low_u32": 2195314465,
+      "high_u32": 1158725112
+    },
+    {
+      "raw_u64_hex": "0x0a7d3da94ecde8b8",
+      "low_u32": 1322117304,
+      "high_u32": 175979945
+    },
+    {
+      "raw_u64_hex": "0x043b27b61342f01d",
+      "low_u32": 323153949,
+      "high_u32": 70985654
+    }
+  ],
+  "advance": [
+    {
+      "seed_u64": 42,
+      "advance": "123456789012345678901234567890",
+      "state_after_hex": "0x0f4a6127a162024521c8a51f70b9d592",
+      "raw_u64_hex": [
+        "0xcdd510a09a929efe",
+        "0x9e54dd93c54fc8ba",
+        "0xd509eaa52aff0af7"
+      ]
+    }
+  ]
+}
