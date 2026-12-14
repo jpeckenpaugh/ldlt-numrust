@@ -37,6 +37,8 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/integers_u64.json` | `Generator.integers(..., dtype=uint64)` values, Lemire (`use_masked=false`) and masked (`use_masked=true`), including `rng == 0`, `u32::MAX`, `u64::MAX` and rejection-loop cases |
 | `vectors/integers_dtypes.json` | `Generator.integers` across all 8 integer dtypes (`uint8`–`uint64`, `int8`–`int64`), both Lemire and masked paths, half-open/`endpoint=True`/`high=None`, min/max boundaries, small/wide/rejection cases, and exact expected-error contract cases |
 | `vectors/INTEGERS_DTYPES.md` | Human-readable coverage summary generated alongside `integers_dtypes.json` (not part of the checksummed manifest) |
+| `vectors/continuous.json` | `Generator` continuous draws with `PCG64`: `random` (float64/float32 sizes 0/1/2/3/5/7/16/100 + scalar), `uniform`, `standard_normal` (float64/float32, Ziggurat fallback seeds, split-call 32-bit cache cases), `standard_exponential` (float64/float32), `normal`, `exponential`, `bytes` (tricky lengths incl. 0), derived float32 reference variants, exact cache-state fields, and expected-error contracts |
+| `vectors/CONTINUOUS.md` | Human-readable continuous-draw coverage, algorithm/FMA/libm caveats, and edge/error contract notes (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator script's SHA-256, and the SHA-256/size of every vector
@@ -77,6 +79,31 @@ covering empty/reversed ranges, `high=None` `high <= 0`, and out-of-bounds
 `[0, low)` or `[0, low]` when `endpoint=True`. See
 `vectors/INTEGERS_DTYPES.md` for the generated per-dtype counts.
 
+For `continuous.json`, every case uses
+`np.random.Generator(np.random.PCG64(seed))` with seeds matching
+`pcg64.json` (`0`, `1`, `42`, `1234`). Float outputs are stored as exact
+`float.hex()` strings (including `nan`/`inf`/`-inf`; float32 values are the
+exact binary32 value widened to double hex), and every case records final
+`has_uint32`/`uinteger` PCG64 cache fields. Notes on exactness and contracts:
+
+- Public dtype support in NumPy 2.5.5: `random`, `standard_normal`, and
+  `standard_exponential` accept `dtype=float64|float32`; `uniform`, `normal`,
+  and `exponential` are **float64 only** (no `dtype` keyword). The
+  `*_float32_reference` sections are derived from public float32 primitives
+  and explicit float32 arithmetic and documented as such.
+- `standard_normal`/`standard_exponential` use NumPy's stateless Ziggurat
+  (no cached gaussian in 2.5.5); PCG64's 32-bit cache affects float32 draws
+  and `bytes`. Dedicated fallback seeds exercise rejection/tail/libm paths.
+- `bytes(0)` consumes one `next_uint32` (Cython's C-truncating `n_uint32`
+  calculation) before returning `b""`; sequential vectors verify this cache
+  persistence/reuse.
+- Exactness caveats: NumPy 2.5.5 on arm64 contracts `uniform`'s
+  `low + (high-low)*u` and `normal`'s `loc + scale*x` into FMA (single
+  rounding), while rare Ziggurat fallback branches call platform libm
+  (`log1p`/`exp`/`log1pf`/`expf`). Same-platform vectors are exact; use FMA or
+  a documented 1-ULP tolerance for those arithmetic formulas and a small ULP
+  tolerance where transcendendentals contribute. See `vectors/CONTINUOUS.md`.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -104,4 +131,12 @@ pure-Python mirror for masked, and exact exception contracts):
 
 ```sh
 .venv/bin/python verify_integers_dtypes.py
+```
+
+Verify the continuous-draw vectors against the pinned Python/NumPy oracle
+(public API reproduction, raw-word mirrors for `random`/`uniform`/`bytes`,
+cache-state checks, split-sequence checks, and exact error contracts):
+
+```sh
+.venv/bin/python verify_continuous.py
 ```

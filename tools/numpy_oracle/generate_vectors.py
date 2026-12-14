@@ -15,6 +15,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import platform
 import sys
 from pathlib import Path
@@ -1051,6 +1052,1076 @@ def render_integers_dtypes_summary(
 
 
 # ---------------------------------------------------------------------------
+# continuous vectors (Generator random/uniform/standard_normal/normal/
+# exponential/standard_exponential/bytes with PCG64)
+# ---------------------------------------------------------------------------
+
+CONTINUOUS_SEEDS = PCG_SEEDS
+CONTINUOUS_SIZES = [0, 1, 2, 3, 5, 7, 16, 100]
+CONTINUOUS_BYTES_LENGTHS = [0, 1, 3, 4, 7, 8, 15, 16, 31, 100]
+
+# Seeds found by inspecting how many raw words NumPy's Ziggurat paths consume
+# (fast path = 1 draw; rejection/tail/fallback = 2+ draws, using libm/log1p/exp).
+FALLBACK_SEEDS = {
+    "standard_normal_float64": [15, 163, 61],
+    "standard_normal_float32": [15, 163, 2429],
+    "standard_exponential_float64": [82, 201],
+    "standard_exponential_float32": [216, 4841],
+}
+
+
+def _hex_float(value) -> str:
+    """Encode a float as a full-precision hex string (incl. nan/inf), no JSON NaN."""
+    f = float(value)
+    if math.isnan(f):
+        return "nan"
+    if math.isinf(f):
+        return "inf" if f > 0 else "-inf"
+    return f.hex()
+
+
+def _from_hex_float(text: str) -> float:
+    if text == "nan":
+        return float("nan")
+    if text == "inf":
+        return float("inf")
+    if text == "-inf":
+        return float("-inf")
+    return float.fromhex(text)
+
+
+def _bitgen_cache(bg: np.random.PCG64) -> dict:
+    state = bg.state
+    return {
+        "final_has_uint32": int(state["has_uint32"]),
+        "final_uinteger_hex": f"0x{int(state['uinteger']) & 0xFFFF_FFFF:08x}",
+    }
+
+
+def _values_hex(out, dtype: str) -> list[str]:
+    arr = np.asarray(out)
+    if dtype == "float32":
+        return [_hex_float(np.float32(v)) for v in arr.reshape(-1)]
+    return [_hex_float(float(v)) for v in arr.reshape(-1)]
+
+
+def _numpy_dtype(dtype: str):
+    return np.float32 if dtype == "float32" else np.float64
+
+
+def _call_fill(rng: np.random.Generator, method: str, dtype: str, size):
+    dt = _numpy_dtype(dtype)
+    if method == "random":
+        return rng.random(size=size, dtype=dt)
+    if method == "standard_normal":
+        return rng.standard_normal(size=size, dtype=dt)
+    if method == "standard_exponential":
+        return rng.standard_exponential(size=size, dtype=dt, method="zig")
+    raise ValueError(f"unknown fill method {method!r}")
+
+
+def _make_fill_case(
+    method: str, dtype: str, seed: int, size, label: str
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = _call_fill(rng, method, dtype, size)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "values_hex": _values_hex(out, dtype),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _gen_fill_suite(method: str, dtype: str) -> list[dict]:
+    cases: list[dict] = []
+    for seed in CONTINUOUS_SEEDS:
+        for size in CONTINUOUS_SIZES:
+            cases.append(
+                _make_fill_case(
+                    method, dtype, seed, size, f"seed{seed}_size{size}"
+                )
+            )
+    for seed in (0, 42):
+        cases.append(
+            _make_fill_case(method, dtype, seed, None, f"seed{seed}_scalar")
+        )
+    for seed in FALLBACK_SEEDS.get(f"{method}_{dtype}", []):
+        for size in (1, 3):
+            cases.append(
+                _make_fill_case(
+                    method,
+                    dtype,
+                    seed,
+                    size,
+                    f"fallback_plus_size{size}_seed{seed}",
+                )
+            )
+    return cases
+
+
+def _make_uniform_case(
+    label: str, seed: int, low: float, high: float, size
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = rng.uniform(low, high, size=size)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "low_hex": _hex_float(low),
+        "high_hex": _hex_float(high),
+        "values_hex": _values_hex(out, "float64"),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _make_normal_case(
+    label: str, seed: int, loc: float, scale: float, size
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = rng.normal(loc, scale, size=size)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "loc_hex": _hex_float(loc),
+        "scale_hex": _hex_float(scale),
+        "values_hex": _values_hex(out, "float64"),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _make_exponential_case(
+    label: str, seed: int, scale: float, size
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = rng.exponential(scale, size=size)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "scale_hex": _hex_float(scale),
+        "values_hex": _values_hex(out, "float64"),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _make_uniform_f32_reference_case(
+    label: str, seed: int, low: float, high: float, size: int
+) -> dict:
+    """Float32 reference derived with NumPy float32 ops (no public dtype= API)."""
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    u = rng.random(size=size, dtype=np.float32)
+    lo = np.float32(low)
+    hi = np.float32(high)
+    range_f = np.float32(hi - lo)
+    out = np.float32(lo + range_f * u)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "low_hex": _hex_float(lo),
+        "high_hex": _hex_float(hi),
+        "values_hex": _values_hex(out, "float32"),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _make_normal_f32_reference_case(
+    label: str, seed: int, loc: float, scale: float, size: int
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    x = rng.standard_normal(size=size, dtype=np.float32)
+    loc_f = np.float32(loc)
+    scale_f = np.float32(scale)
+    out = np.float32(loc_f + scale_f * x)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "loc_hex": _hex_float(loc_f),
+        "scale_hex": _hex_float(scale_f),
+        "values_hex": _values_hex(out, "float32"),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _make_exponential_f32_reference_case(
+    label: str, seed: int, scale: float, size: int
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    e = rng.standard_exponential(size=size, dtype=np.float32, method="zig")
+    scale_f = np.float32(scale)
+    out = np.float32(scale_f * e)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "size": size,
+        "scale_hex": _hex_float(scale_f),
+        "values_hex": _values_hex(out, "float32"),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _make_bytes_case(label: str, seed: int, length: int) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    data = rng.bytes(length)
+    case = {
+        "label": label,
+        "seed_u64": seed,
+        "length": length,
+        "hex": data.hex(),
+    }
+    case.update(_bitgen_cache(bg))
+    return case
+
+
+def _gen_random_cases() -> tuple[list[dict], list[dict]]:
+    return (
+        _gen_fill_suite("random", "float64"),
+        _gen_fill_suite("random", "float32"),
+    )
+
+
+def _gen_uniform_cases() -> tuple[list[dict], list[dict]]:
+    # (label, low, high, sizes) with fresh seed 0 and 42 for every config.
+    configs = [
+        ("default", 0.0, 1.0, [1, 2, 3, 5, 7, 16, 100]),
+        ("negative_range", -5.0, -1.0, [1, 2, 3, 5, 16]),
+        ("cross_zero", -1.0, 1.0, [1, 2, 5, 16]),
+        ("offset_large", 1.0e12, 1.0e12 + 7.0, [1, 2, 5, 16]),
+        ("large_span", -1.0e300, 1.0e300, [1, 5]),
+        ("negative_large", -1.0e308, -1.0e307, [1, 5]),
+        ("equal_positive", 2.5, 2.5, [1, 3, 16]),
+        ("equal_negative", -7.25, -7.25, [1, 3]),
+        ("equal_neg_zero_low", -0.0, 0.0, [1, 3]),
+        ("small_range", 0.0, 1.0e-300, [1, 5, 16]),
+        ("subnormal_high", 0.0, 5.0e-324, [1, 5]),
+    ]
+    cases: list[dict] = []
+    for name, low, high, sizes in configs:
+        for seed in (0, 42):
+            for size in sizes:
+                cases.append(
+                    _make_uniform_case(
+                        f"{name}_seed{seed}_size{size}",
+                        seed,
+                        low,
+                        high,
+                        size,
+                    )
+                )
+    for seed in (0, 1, 42, 1234):
+        cases.append(
+            _make_uniform_case(
+                f"default_seed{seed}_scalar", seed, 0.0, 1.0, None
+            )
+        )
+    for seed in (1, 1234):
+        for size in (5, 16):
+            cases.append(
+                _make_uniform_case(
+                    f"cross_zero_seed{seed}_size{size}",
+                    seed,
+                    -1.0,
+                    1.0,
+                    size,
+                )
+            )
+
+    f32_configs = [
+        ("default", 0.0, 1.0, [1, 2, 3, 5, 7, 16, 100]),
+        ("negative_range", -5.0, -1.0, [1, 2, 5, 16]),
+        ("cross_zero", -1.0, 1.0, [1, 2, 5, 16]),
+        ("offset_1000", 1000.0, 1007.0, [1, 2, 5, 16]),
+        ("equal_positive", 2.5, 2.5, [1, 3, 16]),
+        ("negative_large", -1.0e30, -1.0e29, [1, 5]),
+        ("small_range", 0.0, 1.0e-30, [1, 5]),
+    ]
+    f32_cases: list[dict] = []
+    for name, low, high, sizes in f32_configs:
+        for seed in (0, 42):
+            for size in sizes:
+                f32_cases.append(
+                    _make_uniform_f32_reference_case(
+                        f"{name}_seed{seed}_size{size}",
+                        seed,
+                        low,
+                        high,
+                        size,
+                    )
+                )
+    return cases, f32_cases
+
+
+def _gen_normal_cases() -> tuple[list[dict], list[dict]]:
+    configs = [
+        ("standard", 0.0, 1.0, [1, 2, 3, 5, 7, 16, 100]),
+        ("shifted", 3.0, 2.5, [1, 2, 3, 5, 7, 16, 100]),
+        ("negative_both", -5.0, 2.0, [1, 2, 5, 16]),
+        ("large_loc", 1.0e6, 1.0e-3, [1, 2, 5, 16]),
+        ("scale_zero", 3.0, 0.0, [1, 2, 3, 5]),
+        ("scale_zero_origin", 0.0, 0.0, [1, 3, 16]),
+        ("loc_neg_zero_scale_zero", -0.0, 0.0, [1, 3, 5]),
+        ("scale_nan", 0.0, float("nan"), [1, 3]),
+        ("loc_nan_scale_zero", float("nan"), 0.0, [1, 3]),
+        ("loc_nan_scale_one", float("nan"), 1.0, [1, 3]),
+        ("scale_inf", 0.0, float("inf"), [1, 3, 5]),
+        ("loc_inf_scale_one", float("inf"), 1.0, [1, 3]),
+    ]
+    cases: list[dict] = []
+    for name, loc, scale, sizes in configs:
+        seeds = (0, 1, 42, 1234) if name in ("standard", "shifted") else (0, 42)
+        for seed in seeds:
+            for size in sizes:
+                cases.append(
+                    _make_normal_case(
+                        f"{name}_seed{seed}_size{size}",
+                        seed,
+                        loc,
+                        scale,
+                        size,
+                    )
+                )
+    for seed in (0, 42):
+        cases.append(
+            _make_normal_case(
+                f"standard_seed{seed}_scalar", seed, 0.0, 1.0, None
+            )
+        )
+    # Standard-normal fallback seeds through the public normal() API.
+    for seed in (15, 163):
+        cases.append(
+            _make_normal_case(
+                f"fallback_seed{seed}_size1", seed, 0.0, 1.0, 1
+            )
+        )
+
+    f32_configs = [
+        ("standard", 0.0, 1.0, [1, 2, 3, 5, 7, 16, 100]),
+        ("shifted", 3.0, 2.5, [1, 2, 3, 5, 7, 16, 100]),
+        ("negative_both", -5.0, 2.0, [1, 2, 5, 16]),
+        ("large_loc", 1.0e6, 1.0e-3, [1, 2, 5, 16]),
+        ("scale_zero", 3.0, 0.0, [1, 2, 3, 5]),
+        ("scale_nan", 0.0, float("nan"), [1, 3]),
+        ("scale_inf", 0.0, float("inf"), [1, 3]),
+    ]
+    f32_cases: list[dict] = []
+    for name, loc, scale, sizes in f32_configs:
+        for seed in (0, 42):
+            for size in sizes:
+                f32_cases.append(
+                    _make_normal_f32_reference_case(
+                        f"{name}_seed{seed}_size{size}",
+                        seed,
+                        loc,
+                        scale,
+                        size,
+                    )
+                )
+    return cases, f32_cases
+
+
+def _gen_exponential_cases() -> tuple[list[dict], list[dict]]:
+    configs = [
+        ("standard", 1.0, [1, 2, 3, 5, 7, 16, 100]),
+        ("scale_2_5", 2.5, [1, 2, 3, 5, 7, 16, 100]),
+        ("scale_small", 1.0e-3, [1, 2, 5, 16]),
+        ("scale_large", 1.0e12, [1, 2, 5, 16]),
+        ("scale_zero", 0.0, [1, 2, 3, 5, 16]),
+        ("scale_nan", float("nan"), [1, 3]),
+        ("scale_inf", float("inf"), [1, 3, 5]),
+        ("scale_subnormal", 5.0e-324, [1, 3]),
+    ]
+    cases: list[dict] = []
+    for name, scale, sizes in configs:
+        seeds = (0, 1, 42, 1234) if name in ("standard", "scale_2_5") else (0, 42)
+        for seed in seeds:
+            for size in sizes:
+                cases.append(
+                    _make_exponential_case(
+                        f"{name}_seed{seed}_size{size}",
+                        seed,
+                        scale,
+                        size,
+                    )
+                )
+    for seed in (0, 42):
+        cases.append(
+            _make_exponential_case(
+                f"standard_seed{seed}_scalar", seed, 1.0, None
+            )
+        )
+    for seed in (82, 201):
+        cases.append(
+            _make_exponential_case(
+                f"fallback_seed{seed}_size1", seed, 2.5, 1
+            )
+        )
+
+    f32_configs = [
+        ("standard", 1.0, [1, 2, 3, 5, 7, 16, 100]),
+        ("scale_2_5", 2.5, [1, 2, 3, 5, 7, 16, 100]),
+        ("scale_zero", 0.0, [1, 2, 3, 5, 16]),
+        ("scale_nan", float("nan"), [1, 3]),
+        ("scale_inf", float("inf"), [1, 3]),
+    ]
+    f32_cases: list[dict] = []
+    for name, scale, sizes in f32_configs:
+        for seed in (0, 42):
+            for size in sizes:
+                f32_cases.append(
+                    _make_exponential_f32_reference_case(
+                        f"{name}_seed{seed}_size{size}",
+                        seed,
+                        scale,
+                        size,
+                    )
+                )
+    return cases, f32_cases
+
+
+def _gen_bytes_cases() -> list[dict]:
+    cases: list[dict] = []
+    for seed in CONTINUOUS_SEEDS:
+        for length in CONTINUOUS_BYTES_LENGTHS:
+            cases.append(
+                _make_bytes_case(
+                    f"seed{seed}_length{length}", seed, length
+                )
+            )
+    return cases
+
+
+def _gen_bytes_sequential_cases() -> list[dict]:
+    sequences = [
+        ("seed0_cache_reuse_0_1_3_4_7", 0, [0, 1, 3, 4, 7]),
+        ("seed42_tricky_split", 42, [1, 3, 4, 5, 7, 8]),
+        ("seed1_lengths", 1, [0, 0, 1, 3, 4, 15, 16]),
+        ("seed1234_lengths", 1234, [31, 1, 2, 3, 100]),
+    ]
+    out = []
+    for label, seed, lengths in sequences:
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        calls = []
+        for length in lengths:
+            data = rng.bytes(length)
+            call = {"length": length, "hex": data.hex()}
+            call.update(_bitgen_cache(bg))
+            calls.append(call)
+        out.append({"label": label, "seed_u64": seed, "calls": calls})
+    return out
+
+
+def _gen_split_sequence_cases() -> list[dict]:
+    specs = [
+        ("random", "float64", 42, [1, 2, 3, 5, 7]),
+        ("random", "float32", 42, [1, 2, 3, 5, 7]),
+        ("standard_normal", "float64", 42, [1, 2, 3, 5, 7]),
+        ("standard_normal", "float32", 42, [1, 2, 3, 5, 7]),
+        ("standard_exponential", "float64", 42, [1, 2, 3, 5]),
+        ("standard_exponential", "float32", 42, [1, 2, 3, 5]),
+    ]
+    out = []
+    for method, dtype, seed, sizes in specs:
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        calls = []
+        concatenated: list[str] = []
+        for size in sizes:
+            value = _call_fill(rng, method, dtype, size)
+            vals = _values_hex(value, dtype)
+            concatenated.extend(vals)
+            call = {"size": size, "values_hex": vals}
+            call.update(_bitgen_cache(bg))
+            calls.append(call)
+        out.append(
+            {
+                "label": f"{method}_{dtype}_seed{seed}",
+                "method": method,
+                "dtype": dtype,
+                "seed_u64": seed,
+                "sizes": sizes,
+                "calls": calls,
+                "concatenated_values_hex": concatenated,
+            }
+        )
+    return out
+
+
+def _continuous_error_specs() -> list[dict]:
+    return [
+        {
+            "label": "uniform_reversed",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": _hex_float(2.0), "high_hex": _hex_float(1.0), "size": 3},
+            "expected_exception": "ValueError",
+            "expected_message": "high - low < 0",
+        },
+        {
+            "label": "uniform_reversed_negative_zero_range",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": _hex_float(0.0), "high_hex": _hex_float(-0.0), "size": 3},
+            "expected_exception": "ValueError",
+            "expected_message": "high - low < 0",
+        },
+        {
+            "label": "uniform_nan_low",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": "nan", "high_hex": _hex_float(1.0), "size": 2},
+            "expected_exception": "OverflowError",
+            "expected_message": "high - low range exceeds valid bounds",
+        },
+        {
+            "label": "uniform_nan_high",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": _hex_float(0.0), "high_hex": "nan", "size": 2},
+            "expected_exception": "OverflowError",
+            "expected_message": "high - low range exceeds valid bounds",
+        },
+        {
+            "label": "uniform_inf_high",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": _hex_float(0.0), "high_hex": "inf", "size": 2},
+            "expected_exception": "OverflowError",
+            "expected_message": "high - low range exceeds valid bounds",
+        },
+        {
+            "label": "uniform_neg_inf_low",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": "-inf", "high_hex": _hex_float(1.0), "size": 2},
+            "expected_exception": "OverflowError",
+            "expected_message": "high - low range exceeds valid bounds",
+        },
+        {
+            "label": "uniform_equal_inf",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": "inf", "high_hex": "inf", "size": 2},
+            "expected_exception": "OverflowError",
+            "expected_message": "high - low range exceeds valid bounds",
+        },
+        {
+            "label": "uniform_finite_diff_overflow",
+            "kind": "distribution",
+            "method": "uniform",
+            "params": {"low_hex": _hex_float(-1.0e308), "high_hex": _hex_float(1.0e308), "size": 2},
+            "expected_exception": "OverflowError",
+            "expected_message": "high - low range exceeds valid bounds",
+        },
+        {
+            "label": "uniform_array_nonfinite",
+            "kind": "uniform_array_nonfinite",
+            "low_hex": [_hex_float(0.0), "inf"],
+            "high_hex": [_hex_float(1.0), _hex_float(2.0)],
+            "expected_exception": "OverflowError",
+            "expected_message": "Range exceeds valid bounds",
+        },
+        {
+            "label": "normal_negative_scale",
+            "kind": "distribution",
+            "method": "normal",
+            "params": {"loc_hex": _hex_float(0.0), "scale_hex": _hex_float(-1.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "scale < 0",
+        },
+        {
+            "label": "normal_negative_inf_scale",
+            "kind": "distribution",
+            "method": "normal",
+            "params": {"loc_hex": _hex_float(0.0), "scale_hex": "-inf", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "scale < 0",
+        },
+        {
+            "label": "normal_negative_zero_scale",
+            "kind": "distribution",
+            "method": "normal",
+            "params": {"loc_hex": _hex_float(2.0), "scale_hex": _hex_float(-0.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "scale < 0",
+        },
+        {
+            "label": "exponential_negative_scale",
+            "kind": "distribution",
+            "method": "exponential",
+            "params": {"scale_hex": _hex_float(-1.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "scale < 0",
+        },
+        {
+            "label": "exponential_negative_inf_scale",
+            "kind": "distribution",
+            "method": "exponential",
+            "params": {"scale_hex": "-inf", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "scale < 0",
+        },
+        {
+            "label": "exponential_negative_zero_scale",
+            "kind": "distribution",
+            "method": "exponential",
+            "params": {"scale_hex": _hex_float(-0.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "scale < 0",
+        },
+        {
+            "label": "random_unsupported_float16",
+            "kind": "dtype_error",
+            "method": "random",
+            "dtype": "float16",
+            "size": 2,
+            "expected_exception": "TypeError",
+            "expected_message": "Unsupported dtype dtype('float16') for random",
+        },
+        {
+            "label": "standard_normal_unsupported_float16",
+            "kind": "dtype_error",
+            "method": "standard_normal",
+            "dtype": "float16",
+            "size": 2,
+            "expected_exception": "TypeError",
+            "expected_message": "Unsupported dtype dtype('float16') for standard_normal",
+        },
+        {
+            "label": "standard_exponential_unsupported_float16",
+            "kind": "dtype_error",
+            "method": "standard_exponential",
+            "dtype": "float16",
+            "size": 2,
+            "expected_exception": "TypeError",
+            "expected_message": "Unsupported dtype dtype('float16') for standard_exponential",
+        },
+        {
+            "label": "uniform_dtype_kwarg_unsupported",
+            "kind": "kwargs_error",
+            "method": "uniform",
+            "args": [_hex_float(0.0), _hex_float(1.0)],
+            "kwargs": {"size": 2, "dtype": "float32"},
+            "expected_exception": "TypeError",
+            "expected_message": "uniform() got an unexpected keyword argument 'dtype'",
+        },
+        {
+            "label": "normal_dtype_kwarg_unsupported",
+            "kind": "kwargs_error",
+            "method": "normal",
+            "args": [_hex_float(0.0), _hex_float(1.0)],
+            "kwargs": {"size": 2, "dtype": "float32"},
+            "expected_exception": "TypeError",
+            "expected_message": "normal() got an unexpected keyword argument 'dtype'",
+        },
+        {
+            "label": "exponential_dtype_kwarg_unsupported",
+            "kind": "kwargs_error",
+            "method": "exponential",
+            "args": [_hex_float(1.0)],
+            "kwargs": {"size": 2, "dtype": "float32"},
+            "expected_exception": "TypeError",
+            "expected_message": "exponential() got an unexpected keyword argument 'dtype'",
+        },
+    ]
+
+
+def _call_error_spec(spec: dict) -> None:
+    rng = np.random.Generator(np.random.PCG64(0))
+    kind = spec["kind"]
+    if kind == "distribution":
+        params = spec["params"]
+        size = params["size"]
+        method = spec["method"]
+        if method == "uniform":
+            rng.uniform(
+                _from_hex_float(params["low_hex"]),
+                _from_hex_float(params["high_hex"]),
+                size=size,
+            )
+        elif method == "normal":
+            rng.normal(
+                _from_hex_float(params["loc_hex"]),
+                _from_hex_float(params["scale_hex"]),
+                size=size,
+            )
+        elif method == "exponential":
+            rng.exponential(
+                _from_hex_float(params["scale_hex"]), size=size
+            )
+        else:
+            raise ValueError(f"unknown error method {method!r}")
+    elif kind == "uniform_array_nonfinite":
+        low = np.array(
+            [_from_hex_float(x) for x in spec["low_hex"]], dtype=np.float64
+        )
+        high = np.array(
+            [_from_hex_float(x) for x in spec["high_hex"]], dtype=np.float64
+        )
+        rng.uniform(low, high)
+    elif kind == "dtype_error":
+        fn = getattr(rng, spec["method"])
+        fn(size=spec["size"], dtype=getattr(np, spec["dtype"]))
+    elif kind == "kwargs_error":
+        fn = getattr(rng, spec["method"])
+        args = [_from_hex_float(x) for x in spec["args"]]
+        kwargs = dict(spec["kwargs"])
+        if "dtype" in kwargs:
+            kwargs["dtype"] = getattr(np, kwargs["dtype"])
+        fn(*args, **kwargs)
+    else:
+        raise ValueError(f"unknown error kind {kind!r}")
+
+
+def _validate_continuous_error_specs() -> list[dict]:
+    error_cases = []
+    for spec in _continuous_error_specs():
+        try:
+            _call_error_spec(spec)
+        except Exception as exc:  # noqa: BLE001 - record/check exact NumPy error
+            actual_type = type(exc).__name__
+            actual_message = str(exc)
+        else:
+            raise AssertionError(
+                f"expected {spec['expected_exception']} for "
+                f"{spec['label']}, but call succeeded"
+            )
+        if (
+            actual_type != spec["expected_exception"]
+            or actual_message != spec["expected_message"]
+        ):
+            raise AssertionError(
+                f"NumPy error mismatch for {spec['label']}: expected "
+                f"{spec['expected_exception']}: {spec['expected_message']!r}, "
+                f"got {actual_type}: {actual_message!r}"
+            )
+        error_cases.append(spec)
+    return error_cases
+
+
+def gen_continuous_vectors() -> tuple[dict, dict]:
+    if np.random.default_rng(42).bit_generator.__class__ is not np.random.PCG64:
+        raise AssertionError("default_rng no longer uses PCG64")
+    for seed in CONTINUOUS_SEEDS:
+        if (
+            np.random.default_rng(seed).bit_generator.state
+            != np.random.PCG64(seed).state
+        ):
+            raise AssertionError(
+                f"default_rng({seed}) state differs from Generator(PCG64({seed}))"
+            )
+
+    random_f64, random_f32 = _gen_random_cases()
+    uniform_f64, uniform_f32_ref = _gen_uniform_cases()
+    stdnorm_f64 = _gen_fill_suite("standard_normal", "float64")
+    stdnorm_f32 = _gen_fill_suite("standard_normal", "float32")
+    stdexp_f64 = _gen_fill_suite("standard_exponential", "float64")
+    stdexp_f32 = _gen_fill_suite("standard_exponential", "float32")
+    normal_f64, normal_f32_ref = _gen_normal_cases()
+    exponential_f64, exponential_f32_ref = _gen_exponential_cases()
+    bytes_cases = _gen_bytes_cases()
+    bytes_sequential = _gen_bytes_sequential_cases()
+    split_sequence = _gen_split_sequence_cases()
+    error_cases = _validate_continuous_error_specs()
+
+    sections = {
+        "random_float64": random_f64,
+        "random_float32": random_f32,
+        "uniform_float64": uniform_f64,
+        "uniform_float32_reference": uniform_f32_ref,
+        "standard_normal_float64": stdnorm_f64,
+        "standard_normal_float32": stdnorm_f32,
+        "standard_exponential_float64": stdexp_f64,
+        "standard_exponential_float32": stdexp_f32,
+        "normal_float64": normal_f64,
+        "normal_float32_reference": normal_f32_ref,
+        "exponential_float64": exponential_f64,
+        "exponential_float32_reference": exponential_f32_ref,
+        "bytes": bytes_cases,
+        "bytes_sequential": bytes_sequential,
+        "split_sequence": split_sequence,
+    }
+    coverage = {}
+    for name, cases in sections.items():
+        if name in ("bytes_sequential", "split_sequence"):
+            coverage[name] = {"cases": len(cases)}
+            continue
+        values = 0
+        for case in cases:
+            if "values_hex" in case:
+                values += len(case["values_hex"])
+            elif "hex" in case:
+                values += len(case["hex"]) // 2
+        coverage[name] = {
+            "cases": len(cases),
+            "values": values,
+        }
+
+    api_contract_notes = {
+        "generator": (
+            "All vectors use np.random.Generator(np.random.PCG64(seed)); "
+            "default_rng(seed) is verified to produce identical PCG64 state "
+            "for the seeds used here (0, 1, 42, 1234) and matches pcg64.json."
+        ),
+        "public_dtype_support": {
+            "random": "float64/float32 via dtype=; other dtypes TypeError",
+            "standard_normal": "float64/float32 via dtype=; other dtypes TypeError",
+            "standard_exponential": "float64/float32 via dtype=; method='zig' or 'inv'",
+            "uniform": "float64 only in NumPy 2.5.5; no dtype keyword",
+            "normal": "float64 only in NumPy 2.5.5; no dtype keyword",
+            "exponential": "float64 only in NumPy 2.5.5; no dtype keyword",
+        },
+        "float32_reference_note": (
+            "uniform_float32_reference, normal_float32_reference and "
+            "exponential_float32_reference are derived using public NumPy "
+            "float32 primitives and explicit float32 arithmetic because "
+            "NumPy 2.5.5's public uniform/normal/exponential methods do not "
+            "accept dtype. Formulas: uniform = low + (high-low)*random_f32; "
+            "normal = loc + scale*standard_normal_f32; "
+            "exponential = scale*standard_exponential_f32 (zig)."
+        ),
+        "algorithm_notes": {
+            "random": (
+                "float64: next_double = (next_uint64 >> 11) * 2^-53. "
+                "float32: next_float = (next_uint32 >> 8) * 2^-24."
+            ),
+            "uniform": (
+                "C random_uniform(bitgen, low, range) = low + range * "
+                "next_double, with range = high - low validated before drawing. "
+                "On NumPy's arm64 build the compiler contracts this expression "
+                "into a fused multiply-add (single rounding), which can differ "
+                "by 1 ULP from separate multiply+add on other platforms/compilers."
+            ),
+            "standard_normal": (
+                "Ziggurat (Marsaglia-Tsang) from distributions.c. No Box-Muller/"
+                "gauss cache exists in NumPy 2.5.5; draws are stateless apart "
+                "from PCG64's 32-bit cache used by float32 next_uint32. Fast "
+                "path is arithmetic only; rejection/tail branches use log1p/"
+                "exp (double) or log1pf/expf (float32)."
+            ),
+            "standard_exponential": (
+                "Ziggurat from distributions.c. Fast path arithmetic only; "
+                "tail/index-0 branch uses log1p or exp (log1pf/expf for "
+                "float32)."
+            ),
+            "normal": (
+                "loc + scale * standard_normal (double-precision public API). "
+                "Compiler FMA contraction of the multiply-add can cause 1-ULP "
+                "differences across builds/platforms."
+            ),
+            "exponential": (
+                "scale * random_standard_exponential (Ziggurat; not inverse-CDF "
+                "log1p unless standard_exponential method='inv'). This is a "
+                "single multiply (no FMA ambiguity), but its Ziggurat fallback "
+                "branches call libm log1p/exp."
+            ),
+            "bytes": (
+                "Implemented as integers(0, 2**32, size=n_uint32, "
+                "dtype=uint32).astype('<u4').tobytes()[:length], where Cython "
+                "computes n_uint32 = ((length - 1) // 4 + 1) with C truncating "
+                "division. Thus length=0 computes n_uint32=1 and consumes one "
+                "next_uint32 (leaving PCG64's 32-bit cache populated), then "
+                "slices to empty. Output is little-endian 32-bit chunks, "
+                "independent of host endianness."
+            ),
+        },
+        "edge_semantics": {
+            "uniform_low_equals_high": (
+                "Accepted (range 0) and still consumes one next_double per "
+                "element; returns low (with signed-zero behavior of low + 0*u)."
+            ),
+            "uniform_signed_zero": (
+                "low=-0.0, high=0.0 gives range +0.0 and returns +0.0. "
+                "low=0.0, high=-0.0 gives range -0.0, which fails the "
+                "CONS_NON_NEGATIVE signbit check with ValueError high - low < 0."
+            ),
+            "uniform_nonfinite": (
+                "Any non-finite high-low (NaN/Inf inputs or finite subtraction "
+                "overflow) raises OverflowError 'high - low range exceeds valid "
+                "bounds' for scalar inputs, or 'Range exceeds valid bounds' for "
+                "array inputs, before checking range < 0."
+            ),
+            "normal_scale_zero": (
+                "Accepted and still consumes one standard_normal draw per "
+                "element; returns loc + 0*x (signed zero may depend on sign of x, "
+                "e.g. loc=-0.0 can produce both +0.0 and -0.0)."
+            ),
+            "normal_exponential_negative_zero_scale": (
+                "Rejected with ValueError 'scale < 0' because NumPy's "
+                "CONS_NON_NEGATIVE check rejects signbit (including -0.0) but "
+                "explicitly allows NaN."
+            ),
+            "normal_exponential_nan": (
+                "NaN loc/scale is allowed (not rejected) and propagates to NaN "
+                "results. Positive infinity scale is allowed and yields inf/"
+                "-inf for normal and inf for exponential."
+            ),
+            "bytes_zero_and_cache": (
+                "bytes(0) consumes one next_uint32. Positive length L consumes "
+                "max(1, ceil(L/4)) next_uint32 draws; odd draw counts leave "
+                "PCG64 has_uint32=1 with the cached high word. bytes_sequential "
+                "vectors capture this cache persistence/reuse. Negative lengths "
+                "are not validated by NumPy 2.5.5 (C truncating division + "
+                "Python slice) and should not be relied upon."
+            ),
+            "float_exactness_and_tolerance": (
+                "random, bytes, and single multiplies on the Ziggurat fast path "
+                "are IEEE-754 exact across IEEE platforms. However NumPy's "
+                "arm64 compiler contracts `low + range*u` (uniform) and "
+                "`loc + scale*x` (normal) into FMAs, so separate multiply+add "
+                "implementations may differ by 1 ULP; use fused multiply-add or "
+                "a 1-ULP tolerance for those formulas. standard_normal/"
+                "standard_exponential (and normal/exponential) rejection/tail "
+                "branches call platform libm log1p/exp/log1pf/expf, so rare "
+                "fallback draws (~0.7% of normal/exponential draws, plus "
+                "index-0 tail ~0.4%) may drift by a few ULP across "
+                "platforms/libm versions. Dedicated fallback_seed cases are "
+                "included; on the canonical oracle platform they are exact, "
+                "and cross-platform tests should use a documented small ULP "
+                "tolerance for FMA-formula outputs and fallback branches. "
+                "Stream advancement is unaffected because branch/retry counts "
+                "depend on raw integer bits (except libm comparisons at "
+                "accept/reject boundaries); exact same-platform comparison is "
+                "expected."
+            ),
+        },
+    }
+
+    obj = {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "Generator(np.random.PCG64(seed)) continuous-draw vectors for "
+            "random, uniform, standard_normal, standard_exponential, normal, "
+            "exponential, and bytes. Floats are stored as full-precision "
+            "Python float.hex() strings (including 'nan', 'inf', '-inf') for "
+            "the exact represented value; parameters are also hex-encoded. "
+            "Each case starts from a fresh PCG64(seed) and records final "
+            "PCG64 32-bit cache fields."
+        ),
+        "api_contract_notes": api_contract_notes,
+        "coverage": coverage,
+        "cases": sections,
+        "error_cases": error_cases,
+    }
+    return obj, coverage
+
+
+def render_continuous_summary(obj: dict) -> str:
+    lines = [
+        "# `Generator` continuous-draw vector coverage",
+        "",
+        f"Generated by `generate_vectors.py` against NumPy {obj['numpy_version']}.",
+        "Source data: `vectors/continuous.json` (schema version "
+        f"{obj['schema_version']}).",
+        "",
+        "All cases use `np.random.Generator(np.random.PCG64(seed))` with fresh "
+        "seeds matching `vectors/pcg64.json` (`0`, `1`, `42`, `1234`). Values "
+        "are stored as exact `float.hex()` strings; float32 values are the "
+        "exact binary32 value widened to double hex. Every case records the "
+        "final `has_uint32` / `uinteger` PCG64 cache fields.",
+        "",
+        "| Section | Cases | Values / bytes |",
+        "|---|---:|---:|",
+    ]
+    for name, info in obj["coverage"].items():
+        if name in ("bytes_sequential", "split_sequence"):
+            lines.append(f"| `{name}` | {info['cases']} sequences | — |")
+        else:
+            lines.append(
+                f"| `{name}` | {info['cases']} | {info['values']} |"
+            )
+    lines += [
+        f"| `error_cases` | {len(obj['error_cases'])} | — |",
+        "",
+        "## Public API dtype support (NumPy 2.5.5)",
+        "",
+        "- `random`, `standard_normal`, `standard_exponential`: support "
+        "`dtype=float64` and `dtype=float32` (other dtypes raise `TypeError`).",
+        "- `uniform`, `normal`, `exponential`: **float64 only** in NumPy "
+        "2.5.5; they do not accept a `dtype` keyword.",
+        "- `*_float32_reference` sections are derived with public NumPy "
+        "float32 primitives and explicit float32 arithmetic (`low + "
+        "(high-low)*random_f32`, `loc + scale*standard_normal_f32`, "
+        "`scale*standard_exponential_f32`) as reference vectors for a "
+        "float32 extension; they are not direct outputs of a public NumPy "
+        "dtype= method.",
+        "",
+        "## Algorithms and exactness",
+        "",
+        "- `random` float64: `next_double = (next_uint64 >> 11) * 2^-53`; "
+        "float32: `next_float = (next_uint32 >> 8) * 2^-24` (uses PCG64's "
+        "32-bit cache). Sizes `0,1,2,3,5,7,16,100` expose odd/even cache "
+        "boundaries.",
+        "- `uniform`: `low + (high-low) * next_double`; range validated before "
+        "drawing.",
+        "- `standard_normal`: NumPy 2.5.5 uses stateless Ziggurat (no cached "
+        "gaussian in modern NumPy). Fast path is arithmetic-only; rejection and "
+        "index-0 tail branches use `log1p`/`exp` (double) or `log1pf`/`expf` "
+        "(float32). Dedicated fallback-seed cases exercise these branches.",
+        "- `standard_exponential`: Ziggurat (method `zig`), same fast-path vs "
+        "`log1p`/`exp` caveat. `normal` is `loc + scale*standard_normal`; "
+        "`exponential` is `scale*standard_exponential`.",
+        "- `bytes`: `integers(0, 2**32, dtype=uint32)` chunks packed "
+        "little-endian, truncated to length. Because Cython uses truncating "
+        "division, `bytes(0)` computes `n_uint32=1` and **consumes one "
+        "`next_uint32`** before returning empty bytes. Lengths "
+        "`0,1,3,4,7,8,15,16,31,100` are covered; sequential cases verify "
+        "32-bit cache persistence and reuse.",
+        "- Platform/compiler caveats: NumPy 2.5.5 on arm64 contracts "
+        "`low + (high-low)*u` (uniform) and `loc + scale*x` (normal) into "
+        "fused multiply-add (single rounding), which can differ by 1 ULP from "
+        "separate multiply+add on other platforms/compilers; use FMA or a 1-ULP "
+        "tolerance for those formulas. Rare Ziggurat rejection/tail draws call "
+        "platform libm `log1p`/`exp`/`log1pf`/`expf`, so those values can drift "
+        "by a few ULP across libm implementations. `random`, `bytes`, "
+        "`exponential` scale multiply, and Ziggurat fast-path values are exact "
+        "across IEEE-754 platforms. On the oracle platform all checked-in "
+        "values are exact; cross-platform tests should apply the documented "
+        "small ULP tolerance where FMA/transcendental fallbacks contribute.",
+        "",
+        "## Edge and error contracts",
+        "",
+        "- `uniform`: `low == high` is valid and still consumes RNG; `-0.0` "
+        "handling follows `high - low` signbit (`low=-0.0, high=0.0` accepted; "
+        "`low=0.0, high=-0.0` raises `ValueError: high - low < 0`). Any "
+        "non-finite/overflowing range raises `OverflowError` "
+        "(`high - low range exceeds valid bounds` scalar; `Range exceeds valid "
+        "bounds` array).",
+        "- `normal`/`exponential`: `scale < 0` raises `ValueError: scale < 0`, "
+        "including `-0.0` and `-inf`; NaN scale/loc is accepted and propagates; "
+        "`scale=0` is accepted and still consumes draws; `scale=inf` is allowed.",
+        "- `random`/`standard_normal`/`standard_exponential`: unsupported "
+        "dtype (`float16`) raises `TypeError`; `uniform`/`normal`/`exponential` "
+        "reject a `dtype=` keyword with `TypeError`.",
+        "- `error_cases` records exact exception class and message for every "
+        "contract case above.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output + manifest
 # ---------------------------------------------------------------------------
 
@@ -1074,16 +2145,22 @@ def generate_all() -> None:
 
     VECTORS_DIR.mkdir(parents=True, exist_ok=True)
     integers_dtypes_obj, per_dtype = gen_integers_dtypes_vectors()
+    continuous_obj, _ = gen_continuous_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
         "integers_u64.json": gen_integers_u64_vectors(),
         "integers_dtypes.json": integers_dtypes_obj,
+        "continuous.json": continuous_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
     (VECTORS_DIR / "INTEGERS_DTYPES.md").write_text(
         render_integers_dtypes_summary(integers_dtypes_obj, per_dtype),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "CONTINUOUS.md").write_text(
+        render_continuous_summary(continuous_obj),
         encoding="utf-8",
     )
 
