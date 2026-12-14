@@ -3725,6 +3725,1131 @@ def render_sampling_summary(obj: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# discrete vectors (Generator binomial/poisson/geometric/negative_binomial/
+# hypergeometric/logseries with PCG64)
+# ---------------------------------------------------------------------------
+
+DISCRETE_SEEDS = PCG_SEEDS
+DISCRETE_SIZES = [0, 1, 2, 5, 16, 100]
+DISCRETE_BINOMIAL_NS = [0, 1, 5, 50, 1000, 1_000_000]
+DISCRETE_BINOMIAL_PS = [0.0, 0.01, 0.3, 0.5, 0.99, 1.0]
+DISCRETE_POISSON_LAMS = [
+    0.0,
+    1.0e-6,
+    0.5,
+    5.0,
+    math.nextafter(10.0, 0.0),
+    10.0,
+    30.0,
+    100.0,
+    1000.0,
+]
+DISCRETE_GEOMETRIC_PS = [
+    1.0,
+    0.5,
+    1.0 / 3.0,
+    0.1,
+    0.01,
+    1.0e-6,
+    1.0e-12,
+]
+DISCRETE_NEGBINOM_CONFIGS = [
+    (1.0, 0.5),
+    (0.5, 0.5),
+    (5.25, 0.5),
+    (1.0, 0.1),
+    (1.0, 0.9),
+    (1.0, 1.0),
+    (0.5, 0.1),
+]
+DISCRETE_HYPERGEOM_CONFIGS = [
+    (5, 2, 1),
+    (100, 2, 10),
+    (15, 15, 15),
+    (50, 50, 10),
+    (1000, 500, 20),
+    (5, 5, 0),
+    (5, 0, 3),
+    (5, 5, 8),
+    (5, 5, 10),
+    (1_000_000, 1_000_000, 20),
+]
+DISCRETE_LOGSERIES_PS = [0.0, 1.0e-6, 0.1, 0.5, 0.9, 0.999999]
+
+
+def _discrete_state_fields(bg: np.random.PCG64) -> dict:
+    state = bg.state
+    return {
+        "final_has_uint32": int(state["has_uint32"]),
+        "final_uinteger_hex": f"0x{int(state['uinteger']) & 0xFFFF_FFFF:08x}",
+        "final_state_hex": hex32(int(state["state"]["state"])),
+    }
+
+
+def _decode_discrete_float_field(value):
+    if isinstance(value, list):
+        return np.array(
+            [_from_hex_float(v) for v in value], dtype=np.float64
+        )
+    return _from_hex_float(value)
+
+
+def _decode_discrete_int_field(value):
+    if isinstance(value, list):
+        return np.array(value, dtype=np.int64)
+    return int(value)
+
+
+def _discrete_call_from_params(
+    rng: np.random.Generator, method: str, params: dict, size
+):
+    if method == "binomial":
+        return rng.binomial(
+            _decode_discrete_int_field(params["n"]),
+            _decode_discrete_float_field(params["p_hex"]),
+            size=size,
+        )
+    if method == "poisson":
+        return rng.poisson(
+            _decode_discrete_float_field(params["lam_hex"]), size=size
+        )
+    if method == "geometric":
+        return rng.geometric(
+            _decode_discrete_float_field(params["p_hex"]), size=size
+        )
+    if method == "negative_binomial":
+        return rng.negative_binomial(
+            _decode_discrete_float_field(params["n_hex"]),
+            _decode_discrete_float_field(params["p_hex"]),
+            size=size,
+        )
+    if method == "hypergeometric":
+        return rng.hypergeometric(
+            _decode_discrete_int_field(params["ngood"]),
+            _decode_discrete_int_field(params["nbad"]),
+            _decode_discrete_int_field(params["nsample"]),
+            size=size,
+        )
+    if method == "logseries":
+        return rng.logseries(
+            _decode_discrete_float_field(params["p_hex"]), size=size
+        )
+    raise AssertionError(f"unknown discrete method {method!r}")
+
+
+def _discrete_values(out) -> list[int]:
+    arr = np.asarray(out)
+    if arr.ndim == 0:
+        return [int(out)]
+    assert arr.dtype == np.int64, arr.dtype
+    return [int(v) for v in arr.reshape(-1)]
+
+
+def _make_discrete_case(
+    method: str, label: str, seed: int, size, params: dict
+) -> dict:
+    rec = {
+        "label": label,
+        "method": method,
+        "seed_u64": seed,
+        "size": size,
+    }
+    rec.update(params)
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = _discrete_call_from_params(rng, method, rec, size)
+    rec["values"] = _discrete_values(out)
+    rec.update(_discrete_state_fields(bg))
+    return rec
+
+
+def _gen_binomial_cases() -> list[dict]:
+    cases: list[dict] = []
+    for n in DISCRETE_BINOMIAL_NS:
+        for p in DISCRETE_BINOMIAL_PS:
+            for seed in DISCRETE_SEEDS:
+                for size in DISCRETE_SIZES:
+                    cases.append(
+                        _make_discrete_case(
+                            "binomial",
+                            f"n{n}_p{repr(p)}_seed{seed}_size{size}",
+                            seed,
+                            size,
+                            {"n": n, "p_hex": _hex_float(p)},
+                        )
+                    )
+    branch_specs = [
+        (1000, 0.5, 4, "btpe_left_step52_squeeze_accept"),
+        (1000, 0.5, 5, "btpe_wedge_reject_rect"),
+        (1000, 0.5, 9, "btpe_wedge_step50_accept"),
+        (1000, 0.5, 10, "btpe_left_step52_exact_accept"),
+        (1000, 0.5, 13, "btpe_wedge_step50_reject_then_accept"),
+        (1000, 0.5, 40, "btpe_wedge_step52_squeeze_reject_then_accept"),
+        (1000, 0.5, 82, "btpe_right_step52_squeeze_reject_rect"),
+        (1_000_000, 0.3, 343, "btpe_wedge_step52_exact_reject_rect"),
+        (1_000_000, 0.3, 360, "btpe_wedge_step52_squeeze_reject_then_exact_accept"),
+    ]
+    for n, p, seed, branch in branch_specs:
+        cases.append(
+            _make_discrete_case(
+                "binomial",
+                f"branch_n{n}_p{repr(p)}_{branch}_seed{seed}",
+                seed,
+                1,
+                {"n": n, "p_hex": _hex_float(p)},
+            )
+        )
+    return cases
+
+
+def _gen_poisson_cases() -> list[dict]:
+    cases: list[dict] = []
+    for lam in DISCRETE_POISSON_LAMS:
+        for seed in DISCRETE_SEEDS:
+            for size in DISCRETE_SIZES:
+                cases.append(
+                    _make_discrete_case(
+                        "poisson",
+                        f"lam{repr(lam)}_seed{seed}_size{size}",
+                        seed,
+                        size,
+                        {"lam_hex": _hex_float(lam)},
+                    )
+                )
+    branch_specs = [
+        (10.0, 0, "ptrs_fast_accept"),
+        (10.0, 1, "ptrs_log_reject_then_log_accept"),
+        (10.0, 5, "ptrs_log_reject_then_fast_accept"),
+        (10.0, 34, "ptrs_reject_then_log_accept"),
+        (10.0, 53, "ptrs_reject_log_reject_log_accept"),
+        (100.0, 8, "ptrs_log_reject_then_log_accept"),
+        (100.0, 12, "ptrs_log_reject_then_fast_accept"),
+        (100.0, 34, "ptrs_reject_then_fast_accept"),
+    ]
+    for lam, seed, branch in branch_specs:
+        cases.append(
+            _make_discrete_case(
+                "poisson",
+                f"branch_lam{repr(lam)}_{branch}_seed{seed}",
+                seed,
+                1,
+                {"lam_hex": _hex_float(lam)},
+            )
+        )
+    return cases
+
+
+def _gen_geometric_cases() -> list[dict]:
+    cases: list[dict] = []
+    for p in DISCRETE_GEOMETRIC_PS:
+        for seed in DISCRETE_SEEDS:
+            for size in DISCRETE_SIZES:
+                cases.append(
+                    _make_discrete_case(
+                        "geometric",
+                        f"p{repr(p)}_seed{seed}_size{size}",
+                        seed,
+                        size,
+                        {"p_hex": _hex_float(p)},
+                    )
+                )
+    return cases
+
+
+def _gen_negative_binomial_cases() -> list[dict]:
+    cases: list[dict] = []
+    for n, p in DISCRETE_NEGBINOM_CONFIGS:
+        for seed in DISCRETE_SEEDS:
+            for size in DISCRETE_SIZES:
+                cases.append(
+                    _make_discrete_case(
+                        "negative_binomial",
+                        f"n{repr(float(n))}_p{repr(float(p))}_seed{seed}_size{size}",
+                        seed,
+                        size,
+                        {"n_hex": _hex_float(n), "p_hex": _hex_float(p)},
+                    )
+                )
+    return cases
+
+
+def _gen_hypergeometric_cases() -> list[dict]:
+    cases: list[dict] = []
+    for ngood, nbad, nsample in DISCRETE_HYPERGEOM_CONFIGS:
+        for seed in DISCRETE_SEEDS:
+            for size in DISCRETE_SIZES:
+                cases.append(
+                    _make_discrete_case(
+                        "hypergeometric",
+                        f"good{ngood}_bad{nbad}_sample{nsample}_seed{seed}_size{size}",
+                        seed,
+                        size,
+                        {
+                            "ngood": ngood,
+                            "nbad": nbad,
+                            "nsample": nsample,
+                        },
+                    )
+                )
+    branch_specs = [
+        (0, "hrua_outside_reject_then_fast_accept"),
+        (1, "hrua_fast_reject_outside_then_fast_accept"),
+        (2, "hrua_outside_fast_reject_log_accept"),
+        (21, "hrua_fast_reject_outside_log_reject_then_fast_accept"),
+        (33, "hrua_log_accept"),
+        (55, "hrua_outside_log_reject_then_fast_accept"),
+        (88, "hrua_log_reject_then_fast_accept"),
+    ]
+    for seed, branch in branch_specs:
+        cases.append(
+            _make_discrete_case(
+                "hypergeometric",
+                f"branch_good100_bad2_sample10_{branch}_seed{seed}",
+                seed,
+                1,
+                {"ngood": 100, "nbad": 2, "nsample": 10},
+            )
+        )
+    return cases
+
+
+def _gen_logseries_cases() -> list[dict]:
+    cases: list[dict] = []
+    for p in DISCRETE_LOGSERIES_PS:
+        for seed in DISCRETE_SEEDS:
+            for size in DISCRETE_SIZES:
+                cases.append(
+                    _make_discrete_case(
+                        "logseries",
+                        f"p{repr(p)}_seed{seed}_size{size}",
+                        seed,
+                        size,
+                        {"p_hex": _hex_float(p)},
+                    )
+                )
+    branch_specs = [
+        (0, "early_v_ge_p_returns_1"),
+        (2, "v_ge_q_returns_1"),
+        (3, "else_returns_2"),
+        (29, "log_branch_returns_value"),
+        (34, "log_branch_returns_value"),
+    ]
+    for seed, branch in branch_specs:
+        cases.append(
+            _make_discrete_case(
+                "logseries",
+                f"branch_p0.5_{branch}_seed{seed}",
+                seed,
+                1,
+                {"p_hex": _hex_float(0.5)},
+            )
+        )
+    return cases
+
+
+def _gen_discrete_sequential_cases() -> list[dict]:
+    call_specs = [
+        ("binomial", 5, {"n": 1000, "p_hex": _hex_float(0.5)}),
+        ("poisson", 3, {"lam_hex": _hex_float(30.0)}),
+        ("geometric", 4, {"p_hex": _hex_float(0.5)}),
+        ("hypergeometric", 3, {"ngood": 5, "nbad": 2, "nsample": 1}),
+        ("logseries", 2, {"p_hex": _hex_float(0.5)}),
+        (
+            "negative_binomial",
+            2,
+            {"n_hex": _hex_float(2.0), "p_hex": _hex_float(0.5)},
+        ),
+    ]
+    out = []
+    for seed in DISCRETE_SEEDS:
+        bg = np.random.PCG64(seed)
+        rng = np.random.Generator(bg)
+        calls = []
+        for index, (method, size, params) in enumerate(call_specs):
+            rec = {
+                "label": f"call{index}_{method}",
+                "method": method,
+                "size": size,
+            }
+            rec.update(params)
+            out_arr = _discrete_call_from_params(rng, method, rec, size)
+            rec["values"] = _discrete_values(out_arr)
+            rec.update(_discrete_state_fields(bg))
+            calls.append(rec)
+        out.append(
+            {
+                "label": f"mixed_seed{seed}",
+                "seed_u64": seed,
+                "calls": calls,
+            }
+        )
+    return out
+
+
+def _discrete_error_specs() -> list[dict]:
+    return [
+        {
+            "label": "binomial_p_negative",
+            "method": "binomial",
+            "params": {"n": 5, "p_hex": _hex_float(-0.1), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p > 1 or p is NaN",
+        },
+        {
+            "label": "binomial_p_above_one",
+            "method": "binomial",
+            "params": {"n": 5, "p_hex": _hex_float(1.1), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p > 1 or p is NaN",
+        },
+        {
+            "label": "binomial_p_nan",
+            "method": "binomial",
+            "params": {"n": 5, "p_hex": "nan", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p > 1 or p is NaN",
+        },
+        {
+            "label": "binomial_n_negative",
+            "method": "binomial",
+            "params": {"n": -1, "p_hex": _hex_float(0.5), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "n < 0",
+        },
+        {
+            "label": "binomial_p_array_invalid",
+            "method": "binomial",
+            "params": {
+                "n": 5,
+                "p_hex": [_hex_float(0.1), _hex_float(1.5)],
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "binomial_p_array_nan",
+            "method": "binomial",
+            "params": {"n": 5, "p_hex": [_hex_float(0.1), "nan"], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "binomial_n_array_negative",
+            "method": "binomial",
+            "params": {"n": [5, -1], "p_hex": _hex_float(0.5), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "n < 0",
+        },
+        {
+            "label": "poisson_lam_negative",
+            "method": "poisson",
+            "params": {"lam_hex": _hex_float(-1.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "lam < 0 or lam is NaN",
+        },
+        {
+            "label": "poisson_lam_nan_scalar",
+            "method": "poisson",
+            "params": {"lam_hex": "nan", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "lam < 0 or lam is NaN",
+        },
+        {
+            "label": "poisson_lam_inf",
+            "method": "poisson",
+            "params": {"lam_hex": "inf", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "lam value too large",
+        },
+        {
+            "label": "poisson_lam_too_large",
+            "method": "poisson",
+            "params": {"lam_hex": _hex_float(1.0e19), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "lam value too large",
+        },
+        {
+            "label": "poisson_lam_array_negative",
+            "method": "poisson",
+            "params": {
+                "lam_hex": [_hex_float(1.0), _hex_float(-1.0)],
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "lam < 0 or lam contains NaNs",
+        },
+        {
+            "label": "poisson_lam_array_nan",
+            "method": "poisson",
+            "params": {"lam_hex": [_hex_float(1.0), "nan"], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "lam value too large",
+        },
+        {
+            "label": "poisson_lam_array_inf",
+            "method": "poisson",
+            "params": {"lam_hex": [_hex_float(1.0), "inf"], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "lam value too large",
+        },
+        {
+            "label": "geometric_p_zero",
+            "method": "geometric",
+            "params": {"p_hex": _hex_float(0.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "geometric_p_negative",
+            "method": "geometric",
+            "params": {"p_hex": _hex_float(-0.1), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "geometric_p_above_one",
+            "method": "geometric",
+            "params": {"p_hex": _hex_float(1.1), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "geometric_p_nan",
+            "method": "geometric",
+            "params": {"p_hex": "nan", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "geometric_p_array_zero",
+            "method": "geometric",
+            "params": {
+                "p_hex": [_hex_float(0.5), _hex_float(0.0)],
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "negative_binomial_n_zero",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(0.0),
+                "p_hex": _hex_float(0.5),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "n <= 0",
+        },
+        {
+            "label": "negative_binomial_n_negative",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(-1.0),
+                "p_hex": _hex_float(0.5),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "n <= 0",
+        },
+        {
+            "label": "negative_binomial_n_nan",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": "nan",
+                "p_hex": _hex_float(0.5),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "n must not be NaN",
+        },
+        {
+            "label": "negative_binomial_p_zero",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(1.0),
+                "p_hex": _hex_float(0.0),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "negative_binomial_p_above_one",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(1.0),
+                "p_hex": _hex_float(1.1),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "negative_binomial_p_nan",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(1.0),
+                "p_hex": "nan",
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "negative_binomial_lam_too_large",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(1.0e9),
+                "p_hex": _hex_float(1.0e-10),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": (
+                "n too large or p too small, see Generator.negative_binomial Notes"
+            ),
+        },
+        {
+            "label": "negative_binomial_n_array_zero",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": [_hex_float(1.0), _hex_float(0.0)],
+                "p_hex": _hex_float(0.5),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "n <= 0",
+        },
+        {
+            "label": "negative_binomial_n_array_nan",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": [_hex_float(1.0), "nan"],
+                "p_hex": _hex_float(0.5),
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "n must not be NaN",
+        },
+        {
+            "label": "negative_binomial_p_array_zero",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(1.0),
+                "p_hex": [_hex_float(0.5), _hex_float(0.0)],
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "negative_binomial_p_array_nan",
+            "method": "negative_binomial",
+            "params": {
+                "n_hex": _hex_float(1.0),
+                "p_hex": [_hex_float(0.5), "nan"],
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "p <= 0, p > 1 or p contains NaNs",
+        },
+        {
+            "label": "hypergeometric_ngood_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": -1, "nbad": 5, "nsample": 2, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "ngood < 0",
+        },
+        {
+            "label": "hypergeometric_nbad_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": 5, "nbad": -1, "nsample": 2, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "nbad < 0",
+        },
+        {
+            "label": "hypergeometric_nsample_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": 5, "nbad": 5, "nsample": -1, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "nsample < 0",
+        },
+        {
+            "label": "hypergeometric_ngood_too_large",
+            "method": "hypergeometric",
+            "params": {
+                "ngood": 10**9,
+                "nbad": 5,
+                "nsample": 2,
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "both ngood and nbad must be less than 1000000000",
+        },
+        {
+            "label": "hypergeometric_nbad_too_large",
+            "method": "hypergeometric",
+            "params": {
+                "ngood": 5,
+                "nbad": 10**9,
+                "nsample": 2,
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "both ngood and nbad must be less than 1000000000",
+        },
+        {
+            "label": "hypergeometric_nsample_gt_total",
+            "method": "hypergeometric",
+            "params": {"ngood": 5, "nbad": 2, "nsample": 8, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "ngood + nbad < nsample",
+        },
+        {
+            "label": "hypergeometric_sum_check_before_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": -5, "nbad": 1, "nsample": 2, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "ngood + nbad < nsample",
+        },
+        {
+            "label": "hypergeometric_ngood_array_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": [5, -1], "nbad": 5, "nsample": 2, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "ngood < 0",
+        },
+        {
+            "label": "hypergeometric_nbad_array_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": 5, "nbad": [5, -1], "nsample": 2, "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "nbad < 0",
+        },
+        {
+            "label": "hypergeometric_nsample_array_negative",
+            "method": "hypergeometric",
+            "params": {"ngood": 5, "nbad": 5, "nsample": [2, -1], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "nsample < 0",
+        },
+        {
+            "label": "hypergeometric_ngood_array_too_large",
+            "method": "hypergeometric",
+            "params": {
+                "ngood": [10**9, 5],
+                "nbad": 5,
+                "nsample": 2,
+                "size": 2,
+            },
+            "expected_exception": "ValueError",
+            "expected_message": "both ngood and nbad must be less than 1000000000",
+        },
+        {
+            "label": "hypergeometric_nsample_array_gt_total",
+            "method": "hypergeometric",
+            "params": {"ngood": 5, "nbad": 2, "nsample": [2, 8], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "ngood + nbad < nsample",
+        },
+        {
+            "label": "logseries_p_negative",
+            "method": "logseries",
+            "params": {"p_hex": _hex_float(-0.1), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p >= 1 or p is NaN",
+        },
+        {
+            "label": "logseries_p_one",
+            "method": "logseries",
+            "params": {"p_hex": _hex_float(1.0), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p >= 1 or p is NaN",
+        },
+        {
+            "label": "logseries_p_above_one",
+            "method": "logseries",
+            "params": {"p_hex": _hex_float(1.1), "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p >= 1 or p is NaN",
+        },
+        {
+            "label": "logseries_p_nan",
+            "method": "logseries",
+            "params": {"p_hex": "nan", "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p >= 1 or p is NaN",
+        },
+        {
+            "label": "logseries_p_array_nan",
+            "method": "logseries",
+            "params": {"p_hex": [_hex_float(0.1), "nan"], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p >= 1 or p contains NaNs",
+        },
+        {
+            "label": "logseries_p_array_one",
+            "method": "logseries",
+            "params": {"p_hex": [_hex_float(0.1), _hex_float(1.0)], "size": 2},
+            "expected_exception": "ValueError",
+            "expected_message": "p < 0, p >= 1 or p contains NaNs",
+        },
+    ]
+
+
+def _call_discrete_error_spec(spec: dict) -> None:
+    rng = np.random.Generator(
+        np.random.PCG64(spec.get("seed_u64", 0))
+    )
+    params = spec["params"]
+    size = params.get("size")
+    _discrete_call_from_params(rng, spec["method"], params, size)
+
+
+def _validate_discrete_error_specs() -> list[dict]:
+    error_cases = []
+    for spec in _discrete_error_specs():
+        try:
+            _call_discrete_error_spec(spec)
+        except Exception as exc:  # noqa: BLE001 - record exact NumPy error
+            actual_type = type(exc).__name__
+            actual_message = str(exc)
+        else:
+            raise AssertionError(
+                f"expected {spec['expected_exception']} for "
+                f"{spec['label']}, but call succeeded"
+            )
+        if (
+            actual_type != spec["expected_exception"]
+            or actual_message != spec["expected_message"]
+        ):
+            raise AssertionError(
+                f"NumPy error mismatch for {spec['label']}: expected "
+                f"{spec['expected_exception']}: {spec['expected_message']!r}, "
+                f"got {actual_type}: {actual_message!r}"
+            )
+        error_cases.append(spec)
+    return error_cases
+
+
+def gen_discrete_vectors() -> tuple[dict, dict]:
+    if np.random.default_rng(42).bit_generator.__class__ is not np.random.PCG64:
+        raise AssertionError("default_rng no longer uses PCG64")
+    for seed in DISCRETE_SEEDS:
+        if (
+            np.random.default_rng(seed).bit_generator.state
+            != np.random.PCG64(seed).state
+        ):
+            raise AssertionError(
+                f"default_rng({seed}) state differs from Generator(PCG64({seed}))"
+            )
+
+    sections = {
+        "binomial": _gen_binomial_cases(),
+        "poisson": _gen_poisson_cases(),
+        "geometric": _gen_geometric_cases(),
+        "negative_binomial": _gen_negative_binomial_cases(),
+        "hypergeometric": _gen_hypergeometric_cases(),
+        "logseries": _gen_logseries_cases(),
+        "sequential": _gen_discrete_sequential_cases(),
+    }
+    error_cases = _validate_discrete_error_specs()
+
+    coverage = {}
+    for name, cases in sections.items():
+        if name == "sequential":
+            coverage[name] = {
+                "cases": len(cases),
+                "calls": sum(len(seq["calls"]) for seq in cases),
+            }
+        else:
+            coverage[name] = {
+                "cases": len(cases),
+                "values": sum(len(case["values"]) for case in cases),
+            }
+
+    api_contract_notes = {
+        "generator": (
+            "All vectors use np.random.Generator(np.random.PCG64(seed)); "
+            "default_rng(seed) is verified to produce identical PCG64 state "
+            "for seeds 0, 1, 42, 1234 and matches pcg64.json."
+        ),
+        "encoding": (
+            "Integer outputs are exact JSON integers (int64 arrays flattened "
+            "in C order; size is always an integer, including 0). Float "
+            "parameters are exact Python float.hex() strings (plus 'nan', "
+            "'inf', '-inf'); negative_binomial n is also stored as hex. Every "
+            "record stores the final PCG64 has_uint32/uinteger 32-bit cache "
+            "fields and the final 128-bit PCG64 state.state as hex."
+        ),
+        "algorithms": {
+            "binomial": (
+                "random_binomial (distributions.c). n==0 or p==0 returns 0 "
+                "without drawing; p==1 takes the p>0.5 inversion branch with "
+                "q=0, consuming one next_double per sample and returning n. "
+                "p<=0.5 uses inversion when p*n<=30 (p>0.5 uses q=1-p and "
+                "returns n - result). Inversion initializes qn = "
+                "exp(n*log1p(-p)); BTPE initializes with sqrt/floor and its "
+                "left/right branches call log(v), step52 calls log(v) and "
+                "multiple log() terms for the exact acceptance test, step50 "
+                "uses arithmetic only. Branch seeds cover rectangle, wedge, "
+                "left/right exponential, step50 accept/reject, step52 squeeze "
+                "accept/reject and exact accept/reject; brute-force p=1 "
+                "consumes one next_double per sample."
+            ),
+            "poisson": (
+                "random_poisson (distributions.c). lam==0 returns 0 without "
+                "drawing; 0<lam<10 uses Knuth multiplication (exp(-lam) and "
+                "variable next_double draws); lam>=10 uses Hoermann PTRS "
+                "(sqrt/log initialization, two next_double draws per loop, "
+                "fast rectangle acceptance us>=0.07 && V<=vr, rejection for "
+                "k<0 or (us<0.013 && V>us), and log/loggam acceptance test). "
+                "Dedicated branch seeds cover fast accept, log accept/reject "
+                "and early reject."
+            ),
+            "geometric": (
+                "random_geometric (distributions.c). p>=1/3 uses "
+                "random_geometric_search: arithmetic-only cumulative loop "
+                "after one next_double per sample (exact IEEE arithmetic). "
+                "p<1/3 uses random_geometric_inversion: ceil(-E/log1p(-p)) "
+                "where E is standard_exponential (Ziggurat; fast path "
+                "arithmetic, rare tail/reject uses log1p/exp). p==1 is valid, "
+                "consumes one next_double per sample, and returns 1; p<=0, "
+                "p>1 and NaN are rejected."
+            ),
+            "negative_binomial": (
+                "random_negative_binomial: Y = random_gamma(n, (1-p)/p) "
+                "(scale * random_standard_gamma), then random_poisson(Y). "
+                "Gamma shape==1 uses standard_exponential; shape<1 uses the "
+                "log/pow/exp small-shape loop; shape>1 uses Marsaglia-Tsang "
+                "with standard_normal, log and pow. Outputs/stream consumption "
+                "are therefore libm/Ziggurat dependent on nearly every "
+                "sample. p==1 still consumes gamma draws but Y=0 so poisson "
+                "returns 0 without drawing."
+            ),
+            "hypergeometric": (
+                "random_hypergeometric (random_hypergeometric.c). Direct "
+                "path when sample<10 or sample>good+bad-10: sequential "
+                "random_interval draws using masked next_uint32 (<=u32) or "
+                "next_uint64, with integer-only arithmetic (exact, and the "
+                "source of PCG64 32-bit cache population). Otherwise HRUA "
+                "ratio-of-uniforms: sqrt/floor initialization, logfactorial "
+                "lookup table (k<=125) or Stirling log approximation, log(U) "
+                "slow acceptance, plus outside/fast-accept/fast-reject "
+                "branches; dedicated seeds hit all HRUA branches."
+            ),
+            "logseries": (
+                "random_logseries (distributions.c): r=log1p(-p); each loop "
+                "draws V first. V>=p returns 1 (one draw, arithmetic compare). "
+                "Otherwise draws U, q=-expm1(r*U); V<=q*q takes floor(1+log(V)"
+                "/log(q)) (rejects if result<1 or V==0); V>=q returns 1; else "
+                "returns 2. p==0 is valid and consumes one next_double per "
+                "sample returning 1. p>=1 or p<0 or NaN is rejected."
+            ),
+        },
+        "exactness": {
+            "arithmetic_exact": (
+                "geometric p>=1/3 (search loop), hypergeometric direct path "
+                "(random_interval integer draws), branch/stream consumption "
+                "of zero-draw cases (binomial p=0/n=0, poisson lam=0, "
+                "hypergeometric nsample=0 or degenerate all-good cases) and "
+                "binomial p=1 deterministic n (one next_double consumed per "
+                "sample) are exact across IEEE platforms. Branch choice can "
+                "still depend on libm-derived thresholds on the other paths."
+            ),
+            "libm_dependent": (
+                "binomial inversion (exp/log1p initialization, then arithmetic "
+                "recurrence) and BTPE left/right/step52 (log/sqrt and logs in "
+                "the exact acceptance formula) depend on libm exp/log1p/sqrt/"
+                "log; poisson mult depends on exp(-lam), PTRS on sqrt/log/"
+                "loggam; geometric inversion on log1p plus Ziggurat libm "
+                "fallback; negative_binomial on gamma/normal/exponential/pow/"
+                "log; hypergeometric HRUA on sqrt/log/logfactorial (Stirling "
+                "log above 125); logseries log branch on log1p/expm1/log. "
+                "Integer outputs require exact same-platform libm and "
+                "rounding to reproduce bit-for-bit; across libm versions a "
+                "near-threshold comparison can change acceptance/retry count "
+                "or an integer floor, so these are same-platform exact / "
+                "documented-libm caveat rather than cross-platform exact."
+            ),
+        },
+        "error_contracts": (
+            "Every error case stores exact exception class name and message. "
+            "Scalar and array validation messages differ for some methods "
+            "(for example scalar poisson NaN gives 'lam < 0 or lam is NaN' "
+            "while array NaN gives 'lam value too large'); hypergeometric "
+            "checks ngood/nbad < 1e9 and ngood+nbad >= nsample before "
+            "non-negativity constraints."
+        ),
+    }
+
+    obj = {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "Generator(np.random.PCG64(seed)) discrete distribution vectors "
+            "for binomial, poisson, geometric, negative_binomial, "
+            "hypergeometric, logseries, plus a mixed sequential cache-state "
+            "suite. Outputs are exact JSON integers; float parameters are "
+            "stored as exact Python float.hex() strings; every record stores "
+            "final PCG64 has_uint32/uinteger cache fields and final state hex."
+        ),
+        "api_contract_notes": api_contract_notes,
+        "coverage": coverage,
+        "cases": sections,
+        "error_cases": error_cases,
+    }
+    return obj, coverage
+
+
+def render_discrete_summary(obj: dict) -> str:
+    lines = [
+        "# `Generator` discrete-distribution vector coverage",
+        "",
+        f"Generated by `generate_vectors.py` against NumPy {obj['numpy_version']}.",
+        "Source data: `vectors/discrete.json` (schema version "
+        f"{obj['schema_version']}).",
+        "",
+        "All cases use `np.random.Generator(np.random.PCG64(seed))` with fresh "
+        "seeds `0`, `1`, `42`, `1234` (sequential cases share one PCG64 per "
+        "seed). Integer outputs are exact decimal JSON integers; float "
+        "parameters are exact `float.hex()` strings (plus `nan`/`inf`). Every "
+        "case records final `has_uint32` / `uinteger` PCG64 cache fields and "
+        "the final 128-bit `state.state` hex.",
+        "",
+        "| Section | Cases | Output values / calls |",
+        "|---|---:|---:|",
+    ]
+    for name, info in obj["coverage"].items():
+        if "calls" in info:
+            lines.append(
+                f"| `{name}` | {info['cases']} sequences | {info['calls']} calls |"
+            )
+        else:
+            lines.append(f"| `{name}` | {info['cases']} | {info['values']} |")
+    lines += [
+        f"| `error_cases` | {len(obj['error_cases'])} | — |",
+        "",
+        "## Coverage",
+        "",
+        "- `binomial`: full grid n ∈ {0, 1, 5, 50, 1000, 1000000} × p ∈ "
+        "{0, 0.01, 0.3, 0.5, 0.99, 1} × seeds × sizes "
+        "{0, 1, 2, 5, 16, 100}, plus BTPE branch seeds at n=1000, p=0.5 "
+        "(rectangle, wedge reject, left/right, step50 accept/reject, "
+        "step52 squeeze accept/reject, exact accept) and n=1000000, p=0.3 "
+        "(step52 exact reject/accept). p=0/n=0 consume no draws; p=1 consumes "
+        "one `next_double` per sample and returns n.",
+        "- `poisson`: lam ∈ {0, 1e-6, 0.5, 5, nextafter(10, 0), 10, 30, 100, "
+        "1000} × seeds × sizes. Covers lam=0, Knuth multiplication (<10, "
+        "including tiny lam), and PTRS (>=10) fast accept, log accept/reject, "
+        "and early reject branch seeds at lam=10 and 100.",
+        "- `geometric`: p ∈ {1, 0.5, 1/3, 0.1, 0.01, 1e-6, 1e-12} × seeds × "
+        "sizes. p=1 and p>=1/3 (including the 1/3 boundary) use the "
+        "arithmetic search path; p<1/3 uses inversion via "
+        "standard_exponential/log1p. p=0, p<0, p>1 and NaN are error "
+        "contracts.",
+        "- `negative_binomial`: (n,p) ∈ {(1,0.5), (0.5,0.5), (5.25,0.5), "
+        "(1,0.1), (1,0.9), (1,1), (0.5,0.1)} × seeds × sizes; exercises "
+        "gamma shape==1, shape<1 and shape>1 branches, p=1 zero output with "
+        "gamma draws consumed, and the too-large-lam contract "
+        "n=1e9, p=1e-10.",
+        "- `hypergeometric`: (ngood,nbad,nsample) ∈ {(5,2,1), (100,2,10), "
+        "(15,15,15), (50,50,10), (1000,500,20), (5,5,0), (5,0,3), (5,5,8), "
+        "(5,5,10), (1000000,1000000,20)} × seeds × sizes; covers direct "
+        "random_interval path (including 32-bit cache effects), HRUA path, "
+        "complement sample>total/2, degenerate no-draw cases, and dedicated "
+        "HRUA outside/fast-accept/fast-reject/log-accept/log-reject seeds.",
+        "- `logseries`: p ∈ {0, 1e-6, 0.1, 0.5, 0.9, 0.999999} × seeds × "
+        "sizes; p=0 consumes one draw per sample returning 1; dedicated p=0.5 "
+        "branch seeds cover V>=p early 1, V>=q 1, else 2, and log branch.",
+        "- `sequential`: per-seed calls mixing binomial, poisson, geometric, "
+        "hypergeometric (populates the PCG64 32-bit cache via "
+        "random_interval), logseries (next_double leaves the cache intact), "
+        "and negative_binomial, recording values and cache/state after each "
+        "call.",
+        "",
+        "## Algorithms and exactness (NumPy 2.5.5 `distributions.c`)",
+        "",
+        "- `binomial`: `n==0 || p==0` returns 0 without drawing. `p<=0.5` uses "
+        "`random_binomial_inversion` when `p*n<=30` (`q=1-p` and `n - result` "
+        "for `p>0.5`), else BTPE. Inversion initializes `qn=exp(n*log1p(-p))` "
+        "and then uses arithmetic recurrence on `next_double`; BTPE left/right "
+        "branches use `log(v)`, step52 uses `log(v)` plus logarithmic exact "
+        "acceptance terms, step50 is arithmetic. `p==1` takes the inversion "
+        "branch with `q=0`, consuming one `next_double` per sample and "
+        "returning n.",
+        "- `poisson`: `lam==0` returns 0 without drawing; `0<lam<10` uses Knuth "
+        "multiplication (`exp(-lam)`, variable `next_double` draws); "
+        "`lam>=10` uses Hoermann PTRS (`sqrt`/`log` init, two draws per loop, "
+        "fast rectangle acceptance, early reject, and `log`/`loggam` "
+        "acceptance test).",
+        "- `geometric`: `p>=1/3` uses arithmetic cumulative search with one "
+        "`next_double` start; `p<1/3` uses "
+        "`ceil(-standard_exponential()/log1p(-p))` capped at `INT64_MAX`.",
+        "- `negative_binomial`: `random_gamma(n, (1-p)/p)` then "
+        "`random_poisson(Y)`. Gamma shape==1 -> standard_exponential; shape<1 "
+        "-> log/pow/exp rejection loop; shape>1 -> Marsaglia-Tsang with "
+        "standard_normal/log/pow. p==1 consumes gamma draws but yields Y=0 "
+        "and then poisson returns 0 without drawing.",
+        "- `hypergeometric`: direct path when `sample<10` or "
+        "`sample>good+bad-10` using `random_interval` masked "
+        "`next_uint32`/`next_uint64` (integer-only, exact, populates PCG64 "
+        "32-bit cache); otherwise HRUA ratio-of-uniforms with `sqrt`/`floor`, "
+        "`logfactorial` table (k<=125) or Stirling `log`, and "
+        "`log(U)` slow acceptance.",
+        "- `logseries`: `r=log1p(-p)`, draws V first (`V>=p` -> 1); otherwise "
+        "U, `q=-expm1(r*U)`, `V<=q*q` -> `floor(1+log(V)/log(q))` (reject if "
+        "<1 or V==0), `V>=q` -> 1, else 2.",
+        "",
+        "### Arithmetic-exact vs libm-dependent branches",
+        "",
+        "- **Exact across IEEE platforms**: `geometric` search path "
+        "(`p>=1/3`); `hypergeometric` direct path (`random_interval` integer "
+        "draws); no-draw degenerate cases; `binomial p=1` deterministic value "
+        "and per-sample draw count.",
+        "- **libm/floating-threshold dependent (same-platform exact)**: "
+        "`binomial` inversion (`exp`/`log1p`) and BTPE (`sqrt`, `log`, exact "
+        "step52 logs); `poisson` mult (`exp`) and PTRS (`sqrt`/`log`/`loggam`); "
+        "`geometric` inversion (`log1p` + Ziggurat tail libm); "
+        "`negative_binomial` (gamma/normal/exponential/pow/log); "
+        "`hypergeometric` HRUA (`sqrt`/`log`/Stirling log); `logseries` log "
+        "branch (`log1p`/`expm1`/`log`). Near-threshold libm differences can "
+        "alter retry counts or integer floor, so cross-platform tests should "
+        "treat these as same-platform vectors, not bit-exact guarantees.",
+        "",
+        "## Edge and error contracts",
+        "",
+        "- `binomial`: scalar invalid p -> `ValueError: p < 0, p > 1 or p is "
+        "NaN`; array invalid p -> `... p contains NaNs`; negative n -> "
+        "`n < 0`.",
+        "- `poisson`: scalar negative/NaN lam -> `lam < 0 or lam is NaN`; "
+        "inf/too large -> `lam value too large`. Array negative -> "
+        "`lam < 0 or lam contains NaNs`; array NaN/inf -> `lam value too "
+        "large` (NumPy checks `<= POISSON_LAM_MAX` first, and NaN fails that "
+        "comparison).",
+        "- `geometric`: p<=0, p>1 or NaN -> "
+        "`p <= 0, p > 1 or p contains NaNs`; p=1 is valid.",
+        "- `negative_binomial`: n<=0 -> `n <= 0`; NaN n -> `n must not be "
+        "NaN`; p outside (0,1] or NaN -> `p <= 0, p > 1 or p contains NaNs`; "
+        "n=1e9,p=1e-10 exceeds `POISSON_LAM_MAX` -> `n too large or p too "
+        "small, see Generator.negative_binomial Notes`.",
+        "- `hypergeometric`: ngood/nbad >= 1e9 -> `both ngood and nbad must be "
+        "less than 1000000000`; ngood+nbad < nsample -> "
+        "`ngood + nbad < nsample`; negative args -> `ngood < 0` / `nbad < 0` "
+        "/ `nsample < 0`. Scalar validation checks the max and sum before "
+        "non-negativity; array validation checks max and sum before "
+        "non-negativity constraints too.",
+        "- `logseries`: p<0, p>=1 or scalar NaN -> "
+        "`p < 0, p >= 1 or p is NaN`; array -> `... p contains NaNs`.",
+        "- `error_cases` records exact exception class and message for every "
+        "scalar and array contract case above.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output + manifest
 # ---------------------------------------------------------------------------
 
@@ -3750,6 +4875,7 @@ def generate_all() -> None:
     integers_dtypes_obj, per_dtype = gen_integers_dtypes_vectors()
     continuous_obj, _ = gen_continuous_vectors()
     sampling_obj, _ = gen_sampling_vectors()
+    discrete_obj, _ = gen_discrete_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
@@ -3757,6 +4883,7 @@ def generate_all() -> None:
         "integers_dtypes.json": integers_dtypes_obj,
         "continuous.json": continuous_obj,
         "sampling.json": sampling_obj,
+        "discrete.json": discrete_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -3770,6 +4897,10 @@ def generate_all() -> None:
     )
     (VECTORS_DIR / "SAMPLING.md").write_text(
         render_sampling_summary(sampling_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "DISCRETE.md").write_text(
+        render_discrete_summary(discrete_obj),
         encoding="utf-8",
     )
 

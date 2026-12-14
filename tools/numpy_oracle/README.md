@@ -41,6 +41,8 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/CONTINUOUS.md` | Human-readable continuous-draw coverage, algorithm/FMA/libm caveats, and edge/error contract notes (not part of the checksummed manifest) |
 | `vectors/sampling.json` | `Generator` discrete sampling with `PCG64`: `choice` (uniform/weighted, with/without replacement, scalar/array/axis populations, `shuffle` flag, size/shape edge cases, large-population heuristic), `permutation` (integer ranges and int64/float64 arrays, 1D/2D axes), `shuffle` (1D/2D int64/float64, sequential cache sharing), `permuted` (axis=None/axis/out), and exact error contracts |
 | `vectors/SAMPLING.md` | Human-readable sampling coverage, NumPy Fisher-Yates/Floyd/weighted-choice algorithm notes, probability tolerance boundaries, and error contract summary (not part of the checksummed manifest) |
+| `vectors/discrete.json` | `Generator` discrete distributions with `PCG64`: `binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, dedicated BTPE/PTRS/HRUA/logseries branch seeds, a mixed sequential cache-state sequence, and exact error contracts |
+| `vectors/DISCRETE.md` | Human-readable discrete-distribution coverage, arithmetic-exact vs libm-dependent branch notes, and edge/error contract summary (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator script's SHA-256, and the SHA-256/size of every vector
@@ -136,6 +138,44 @@ sections record them after each call). Notable contracts:
 
 See `vectors/SAMPLING.md` for detailed algorithm and edge-case notes.
 
+For `discrete.json`, every case uses
+`np.random.Generator(np.random.PCG64(seed))` with fresh seeds `0`, `1`, `42`,
+`1234` (the `sequential` section shares one PCG64 per seed across six mixed
+calls). Integer outputs are exact decimal JSON integers; float parameters
+(`p`, `lam`, `n` for negative binomial) are exact `float.hex()` strings
+(including `nan`/`inf`). Every record stores final `has_uint32` /
+`uinteger` cache fields and the final 128-bit `state.state` hex. Coverage
+includes:
+
+- `binomial`: n {0,1,5,50,1000,1000000} × p {0,0.01,0.3,0.5,0.99,1} ×
+  sizes {0,1,2,5,16,100} × seeds, plus BTPE branch seeds (rectangle, wedge
+  reject, left/right, step50 accept/reject, step52 squeeze accept/reject,
+  exact accept/reject). `p=0`/`n=0` consume no draws; `p=1` consumes one
+  `next_double` per sample and returns n.
+- `poisson`: lam {0, 1e-6, 0.5, 5, nextafter(10,0), 10, 30, 100, 1000} ×
+  sizes × seeds, plus PTRS fast/log accept/reject branch seeds at lam=10 and
+  100. Covers Knuth multiplication (`lam<10`) and Hoermann PTRS (`lam>=10`).
+- `geometric`: p {1, 0.5, 1/3, 0.1, 0.01, 1e-6, 1e-12} × sizes × seeds;
+  arithmetic search path for `p>=1/3`, inversion via
+  `standard_exponential`/`log1p` below that; `p=1` is valid, `p=0`/`p>1`/NaN
+  are error contracts.
+- `negative_binomial`: representative (n,p) covering gamma shape `<1`, `==1`
+  and `>1`, p=1 zero outputs with gamma draws consumed, plus invalid-param
+  and too-large-lam error contracts.
+- `hypergeometric`: representative valid `(ngood,nbad,nsample)` covering the
+  direct `random_interval` path (including PCG64 32-bit cache effects) and
+  HRUA ratio-of-uniforms, plus dedicated HRUA outside/fast/log branch seeds
+  and invalid-parameter error contracts.
+- `logseries`: p {0, 1e-6, 0.1, 0.5, 0.9, 0.999999} × sizes × seeds, plus
+  branch seeds for early-1, `V>=q`, return-2, and log branches.
+- Exactness caveats: geometric search, hypergeometric direct, no-draw cases
+  and binomial `p=1` draw count/value are arithmetic-exact across IEEE
+  platforms; binomial inversion/BTPE, poisson mult/PTRS, geometric inversion,
+  negative_binomial, hypergeometric HRUA and logseries log branch depend on
+  platform libm (`exp`/`log`/`log1p`/`expm1`/`sqrt`/`pow`) and are
+  same-platform exact rather than cross-platform bit-exact. See
+  `vectors/DISCRETE.md`.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -180,4 +220,15 @@ slice shuffles, sequential cache-state checks, and exact error contracts):
 
 ```sh
 .venv/bin/python verify_sampling.py
+```
+
+Verify the discrete-distribution vectors against the pinned Python/NumPy
+oracle (public API reproduction, output values and final PCG64 cache/state,
+independent raw-PCG64 mirrors of binomial inversion/BTPE, poisson mult/PTRS,
+geometric search/inversion, negative_binomial gamma/poisson wiring,
+hypergeometric direct/HRUA, logseries branches, shared-state sequential
+checks, and exact error contracts):
+
+```sh
+.venv/bin/python verify_discrete.py
 ```
