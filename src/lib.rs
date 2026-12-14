@@ -1,0 +1,32 @@
+//! `no_std` port of NumPy's `SeedSequence` and `PCG64` bit generator.
+//!
+//! The crate uses only `core`: no allocator, no `std`, no external crates,
+//! and no `unsafe` code.
+//!
+//! The algorithms match NumPy 2.x:
+//!
+//! * `SeedSequence` follows `numpy/random/bit_generator.pyx` (O'Neill's
+//!   `seed_seq` alternative, with NumPy's constants and mixing order).
+//! * `PCG64` follows `numpy/random/src/pcg64/pcg64.{h,c}`: PCG XSL RR 128/64
+//!   with NumPy's 128-bit multiplier and seeding procedure.
+//!
+//! ```
+//! use ldlt_numrust::{PCG64, SeedSequence};
+//!
+//! let ss = SeedSequence::<4>::from_u64(0).unwrap();
+//! let mut rng = PCG64::from_seed_sequence(&ss);
+//! assert_eq!(rng.next_u64(), 0xa30febcfd9c2825f);
+//! ```
+//!
+//! Scope: this crate ports seeding and raw bit generation (`next_u64`,
+//! `next_u32`, state access, `advance`). NumPy's `Generator`, distributions,
+//! and bounded-integer sampling are not included.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+mod pcg64;
+mod seed_sequence;
+
+pub use pcg64::PCG64;
+pub use seed_sequence::{SeedError, SeedSequence};

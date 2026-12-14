@@ -1,0 +1,11 @@
+[package]
+name = "ldlt-numrust"
+version = "0.1.0"
+edition = "2021"
+description = "no_std port of NumPy's SeedSequence and PCG64 bit generator"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
