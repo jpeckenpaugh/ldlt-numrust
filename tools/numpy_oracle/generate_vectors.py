@@ -4850,6 +4850,1242 @@ def render_discrete_summary(obj: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# extended vectors (additional continuous/univariate + multivariate draws)
+# ---------------------------------------------------------------------------
+
+EXTENDED_SEEDS = PCG_SEEDS
+EXTENDED_BASE_SIZES = [0, 1, 2, 5, 16]
+
+
+def _ext_json_size(size):
+    if isinstance(size, tuple):
+        return list(size)
+    return size
+
+
+def _ext_call_size(size):
+    if isinstance(size, (list, tuple)):
+        return tuple(size)
+    return size
+
+
+def _ext_state_fields(bg: np.random.PCG64) -> dict:
+    state = bg.state
+    return {
+        "final_has_uint32": int(state["has_uint32"]),
+        "final_uinteger_hex": (
+            f"0x{int(state['uinteger']) & 0xFFFF_FFFF:08x}"
+        ),
+        "final_state_hex": f"0x{int(state['state']['state']):032x}",
+    }
+
+
+def _ext_univariate_case(
+    label: str,
+    method: str,
+    args: tuple[float, ...],
+    size,
+    seed: int,
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = getattr(rng, method)(*args, size=_ext_call_size(size))
+    arr = np.asarray(out)
+    if arr.ndim == 0:
+        shape = []
+        flat = [float(arr)]
+    else:
+        shape = [int(v) for v in arr.shape]
+        flat = [float(v) for v in arr.reshape(-1)]
+    return {
+        "label": label,
+        "seed_u64": int(seed),
+        "method": method,
+        "args_hex": [_hex_float(v) for v in args],
+        "size": _ext_json_size(size),
+        "output_shape": shape,
+        "values_hex": [_hex_float(v) for v in flat],
+        **_ext_state_fields(bg),
+    }
+
+
+def _gen_ext_univariate_section(
+    method: str,
+    combos: list[tuple[float, ...]],
+    seeds: list[int],
+    sizes: list,
+    extras: list[tuple[tuple[float, ...], object]] | None = None,
+) -> list[dict]:
+    cases = []
+    for combo in combos:
+        args = tuple(float(v) for v in combo)
+        for seed in seeds:
+            for size in sizes:
+                label = (
+                    f"{method}({args!r}, size={size!r}, seed={seed})"
+                )
+                cases.append(
+                    _ext_univariate_case(label, method, args, size, seed)
+                )
+    for combo, size in extras or []:
+        args = tuple(float(v) for v in combo)
+        for seed in seeds:
+            label = f"{method}({args!r}, size={size!r}, seed={seed})"
+            cases.append(
+                _ext_univariate_case(label, method, args, size, seed)
+            )
+    return cases
+
+
+def _gen_ext_univariate_sections() -> dict[str, list[dict]]:
+    seeds = EXTENDED_SEEDS
+    sizes = EXTENDED_BASE_SIZES
+    sections: dict[str, list[dict]] = {}
+
+    sections["standard_gamma"] = _gen_ext_univariate_section(
+        "standard_gamma",
+        [
+            (0.0,),
+            (1e-4,),
+            (0.1,),
+            (0.5,),
+            (1.0,),
+            (1.5,),
+            (2.0,),
+            (10.0,),
+            (100.0,),
+        ],
+        seeds,
+        sizes,
+        extras=[((0.5,), None), ((0.5,), 100), ((1.0,), (2, 3))],
+    )
+
+    sections["gamma"] = _gen_ext_univariate_section(
+        "gamma",
+        [
+            (shape, scale)
+            for shape in (1e-4, 0.1, 0.5, 1.0, 1.5, 2.0, 10.0, 100.0)
+            for scale in (1.0, 2.5)
+        ],
+        seeds,
+        sizes,
+        extras=[((0.5, 2.5), None), ((0.5, 2.5), 100), ((2.0, 2.5), (2, 3))],
+    )
+
+    sections["beta"] = _gen_ext_univariate_section(
+        "beta",
+        [
+            (0.05, 0.05),
+            (0.1, 0.5),
+            (0.5, 0.5),
+            (0.5, 2.0),
+            (1.0, 1.0),
+            (1.0, 2.0),
+            (2.0, 1.0),
+            (2.0, 5.0),
+            (10.0, 0.5),
+            (10.0, 10.0),
+            (100.0, 100.0),
+            (1e-104, 1e-104),
+        ],
+        seeds,
+        sizes,
+        extras=[((0.5, 2.0), None), ((0.5, 2.0), 100), ((2.0, 5.0), (2, 3))],
+    )
+
+    sections["chisquare"] = _gen_ext_univariate_section(
+        "chisquare",
+        [(df,) for df in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 100.0)],
+        seeds,
+        sizes,
+        extras=[((2.0,), None), ((2.0,), 100), ((5.0,), (2, 3))],
+    )
+
+    sections["f"] = _gen_ext_univariate_section(
+        "f",
+        [
+            (0.5, 0.5),
+            (1.0, 1.0),
+            (1.0, 5.0),
+            (5.0, 1.0),
+            (5.0, 10.0),
+            (10.0, 10.0),
+            (100.0, 100.0),
+        ],
+        seeds,
+        sizes,
+        extras=[((5.0, 10.0), None), ((5.0, 10.0), 100), ((2.0, 3.0), (2, 3))],
+    )
+
+    sections["standard_t"] = _gen_ext_univariate_section(
+        "standard_t",
+        [(df,) for df in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 100.0)],
+        seeds,
+        sizes,
+        extras=[((5.0,), None), ((5.0,), 100), ((2.0,), (2, 3))],
+    )
+
+    sections["lognormal"] = _gen_ext_univariate_section(
+        "lognormal",
+        [
+            (mean, sigma)
+            for mean in (-1.0, 0.0, 2.0)
+            for sigma in (0.0, 0.5, 1.0, 2.0)
+        ],
+        seeds,
+        sizes,
+        extras=[((0.0, 1.0), None), ((0.0, 1.0), 100), ((1.0, 0.5), (2, 3))],
+    )
+
+    sections["logistic"] = _gen_ext_univariate_section(
+        "logistic",
+        [
+            (loc, scale)
+            for loc in (-2.0, 0.0, 1.0)
+            for scale in (0.0, 0.5, 1.0, 2.0)
+        ],
+        seeds,
+        sizes,
+        extras=[((0.0, 1.0), None), ((0.0, 1.0), 100), ((1.0, 0.5), (2, 3))],
+    )
+
+    sections["weibull"] = _gen_ext_univariate_section(
+        "weibull",
+        [(a,) for a in (0.0, 0.5, 1.0, 2.0, 5.0)],
+        seeds,
+        sizes,
+        extras=[((2.0,), None), ((2.0,), 100), ((1.5,), (2, 3))],
+    )
+
+    sections["pareto"] = _gen_ext_univariate_section(
+        "pareto",
+        [(a,) for a in (0.5, 1.0, 2.0, 5.0)],
+        seeds,
+        sizes,
+        extras=[((2.0,), None), ((2.0,), 100), ((1.5,), (2, 3))],
+    )
+
+    sections["rayleigh"] = _gen_ext_univariate_section(
+        "rayleigh",
+        [(scale,) for scale in (0.0, 0.5, 1.0, 2.0)],
+        seeds,
+        sizes,
+        extras=[((1.0,), None), ((1.0,), 100), ((2.0,), (2, 3))],
+    )
+
+    sections["laplace"] = _gen_ext_univariate_section(
+        "laplace",
+        [
+            (loc, scale)
+            for loc in (-2.0, 0.0, 1.0)
+            for scale in (0.0, 0.5, 1.0, 2.0)
+        ],
+        seeds,
+        sizes,
+        extras=[((0.0, 1.0), None), ((0.0, 1.0), 100), ((1.0, 0.5), (2, 3))],
+    )
+
+    sections["triangular"] = _gen_ext_univariate_section(
+        "triangular",
+        [
+            (0.0, 0.5, 1.0),
+            (0.0, 0.0, 1.0),
+            (0.0, 1.0, 1.0),
+            (-1.0, 0.0, 2.0),
+            (2.0, 3.0, 10.0),
+            (0.5, 0.5, 1.0),
+            (0.0, 0.2, 1.0),
+        ],
+        seeds,
+        sizes,
+        extras=[
+            ((0.0, 0.5, 1.0), None),
+            ((0.0, 0.5, 1.0), 100),
+            ((-1.0, 0.0, 2.0), (2, 3)),
+        ],
+    )
+
+    return sections
+
+
+def _ext_multinomial_case(
+    label: str, n: int, pvals: list[float], size, seed: int
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = rng.multinomial(
+        int(n), np.array(pvals, dtype=np.float64), size=_ext_call_size(size)
+    )
+    arr = np.asarray(out)
+    return {
+        "label": label,
+        "seed_u64": int(seed),
+        "method": "multinomial",
+        "n": int(n),
+        "pvals_hex": [_hex_float(v) for v in pvals],
+        "size": _ext_json_size(size),
+        "output_shape": [int(v) for v in arr.shape],
+        "values": [int(v) for v in arr.reshape(-1)],
+        **_ext_state_fields(bg),
+    }
+
+
+def _gen_ext_multinomial_section() -> list[dict]:
+    seeds = EXTENDED_SEEDS
+    sizes = EXTENDED_BASE_SIZES
+    combos = [
+        (0, [0.2, 0.8]),
+        (1, [0.5, 0.5]),
+        (5, [0.1, 0.2, 0.7]),
+        (10, [0.25, 0.25, 0.25, 0.25]),
+        (100, [0.05, 0.15, 0.5, 0.3]),
+        (10, [0.0, 1.0, 0.0]),
+        (10, [1.0, 0.0]),
+        (20, [0.5]),
+    ]
+    cases = []
+    for n, pvals in combos:
+        for seed in seeds:
+            for size in sizes:
+                label = (
+                    f"multinomial({n}, {pvals!r}, size={size!r}, seed={seed})"
+                )
+                cases.append(
+                    _ext_multinomial_case(label, n, pvals, size, seed)
+                )
+            for size in (None, (2, 3)):
+                label = (
+                    f"multinomial({n}, {pvals!r}, size={size!r}, seed={seed})"
+                )
+                cases.append(
+                    _ext_multinomial_case(label, n, pvals, size, seed)
+                )
+    for size in (100,):
+        n, pvals = 100, [0.05, 0.15, 0.5, 0.3]
+        for seed in seeds:
+            label = f"multinomial({n}, {pvals!r}, size={size!r}, seed={seed})"
+            cases.append(_ext_multinomial_case(label, n, pvals, size, seed))
+    return cases
+
+
+def _ext_dirichlet_case(
+    label: str, alpha: list[float], size, seed: int
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    out = rng.dirichlet(
+        np.array(alpha, dtype=np.float64), size=_ext_call_size(size)
+    )
+    arr = np.asarray(out)
+    return {
+        "label": label,
+        "seed_u64": int(seed),
+        "method": "dirichlet",
+        "alpha_hex": [_hex_float(v) for v in alpha],
+        "size": _ext_json_size(size),
+        "output_shape": [int(v) for v in arr.shape],
+        "values_hex": [_hex_float(float(v)) for v in arr.reshape(-1)],
+        **_ext_state_fields(bg),
+    }
+
+
+def _gen_ext_dirichlet_section() -> list[dict]:
+    seeds = EXTENDED_SEEDS
+    sizes = EXTENDED_BASE_SIZES
+    alphas = [
+        [1.0, 1.0],
+        [0.5, 0.5],
+        [0.05, 0.05],
+        [0.02, 0.05, 0.03],
+        [1.0, 2.0, 3.0],
+        [10.0, 5.0, 3.0],
+        [0.5, 2.5, 5.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0],
+        [1e-3, 1e-2, 0.05],
+    ]
+    cases = []
+    for alpha in alphas:
+        for seed in seeds:
+            for size in sizes:
+                label = f"dirichlet({alpha!r}, size={size!r}, seed={seed})"
+                cases.append(_ext_dirichlet_case(label, alpha, size, seed))
+            for size in (None, (2, 3)):
+                label = f"dirichlet({alpha!r}, size={size!r}, seed={seed})"
+                cases.append(_ext_dirichlet_case(label, alpha, size, seed))
+    for size in (100,):
+        alpha = [1.0, 2.0, 3.0]
+        for seed in seeds:
+            label = f"dirichlet({alpha!r}, size={size!r}, seed={seed})"
+            cases.append(_ext_dirichlet_case(label, alpha, size, seed))
+    return cases
+
+
+def _ext_mvn_case(
+    label: str,
+    mean: list[float],
+    cov: list[list[float]],
+    size,
+    method: str,
+    seed: int,
+) -> dict:
+    bg = np.random.PCG64(seed)
+    rng = np.random.Generator(bg)
+    cov_arr = np.array(cov, dtype=np.float64)
+    out = rng.multivariate_normal(
+        np.array(mean, dtype=np.float64),
+        cov_arr,
+        size=_ext_call_size(size),
+        method=method,
+    )
+    arr = np.asarray(out)
+    n = len(mean)
+    return {
+        "label": label,
+        "seed_u64": int(seed),
+        "method": "multivariate_normal",
+        "factor_method": method,
+        "mean_hex": [_hex_float(v) for v in mean],
+        "cov_shape": [n, n],
+        "cov_hex": [_hex_float(float(v)) for v in cov_arr.reshape(-1)],
+        "size": _ext_json_size(size),
+        "output_shape": [int(v) for v in arr.shape],
+        "values_hex": [_hex_float(float(v)) for v in arr.reshape(-1)],
+        **_ext_state_fields(bg),
+    }
+
+
+def _gen_ext_mvn_section() -> list[dict]:
+    seeds = EXTENDED_SEEDS
+    sizes = [None, 0, 1, 2, 5, 16, (2, 3)]
+    combos = [
+        ([0.0, 0.0], [[1.0, 0.0], [0.0, 1.0]]),
+        ([0.0, 1.0], [[1.0, 0.5], [0.5, 2.0]]),
+        (
+            [1.0, -1.0, 0.5],
+            [
+                [2.0, 0.3, -0.2],
+                [0.3, 1.0, 0.1],
+                [-0.2, 0.1, 0.5],
+            ],
+        ),
+        ([0.0, 0.0], [[4.0, 0.0], [0.0, 0.25]]),
+        ([0.0, 0.0], [[1.0, 0.0], [0.0, 0.0]]),
+        ([0.0, 0.0], [[0.0, 0.0], [0.0, 0.0]]),
+        ([2.0, 3.0], [[2.0, -1.0], [-1.0, 1.0]]),
+    ]
+    cases = []
+    for mean, cov in combos:
+        for seed in seeds:
+            for size in sizes:
+                label = (
+                    f"multivariate_normal({mean!r}, {cov!r}, "
+                    f"size={size!r}, method='svd', seed={seed})"
+                )
+                cases.append(
+                    _ext_mvn_case(label, mean, cov, size, "svd", seed)
+                )
+    method_combos = [
+        ([0.0, 1.0], [[1.0, 0.5], [0.5, 2.0]]),
+        ([0.0, 0.0], [[4.0, 0.0], [0.0, 0.25]]),
+        ([2.0, 3.0], [[2.0, -1.0], [-1.0, 1.0]]),
+    ]
+    for method in ("eigh", "cholesky"):
+        for mean, cov in method_combos:
+            for seed in seeds:
+                for size in (None, 0, 2, 5, (2, 3)):
+                    label = (
+                        f"multivariate_normal({mean!r}, {cov!r}, "
+                        f"size={size!r}, method={method!r}, seed={seed})"
+                    )
+                    cases.append(
+                        _ext_mvn_case(label, mean, cov, size, method, seed)
+                    )
+    return cases
+
+
+def _ext_univ_error_spec(label, method, args, size=None):
+    return {
+        "label": label,
+        "kind": "univariate",
+        "method": method,
+        "args_hex": [_hex_float(v) for v in args],
+        "size": _ext_json_size(size),
+    }
+
+
+def _ext_extended_error_specs() -> list[dict]:
+    specs = [
+        _ext_univ_error_spec("gamma_shape_negative", "gamma", (-1.0, 1.0)),
+        _ext_univ_error_spec(
+            "gamma_shape_negative_zero", "gamma", (-0.0, 1.0)
+        ),
+        _ext_univ_error_spec(
+            "gamma_shape_neg_inf", "gamma", (float("-inf"), 1.0)
+        ),
+        _ext_univ_error_spec("gamma_scale_negative", "gamma", (2.0, -1.0)),
+        _ext_univ_error_spec(
+            "gamma_scale_negative_zero", "gamma", (2.0, -0.0)
+        ),
+        _ext_univ_error_spec(
+            "gamma_negative_size", "gamma", (2.0, 1.0), -1
+        ),
+        _ext_univ_error_spec(
+            "standard_gamma_shape_negative", "standard_gamma", (-1.0,)
+        ),
+        _ext_univ_error_spec(
+            "standard_gamma_shape_negative_zero",
+            "standard_gamma",
+            (-0.0,),
+        ),
+        _ext_univ_error_spec("beta_a_zero", "beta", (0.0, 1.0)),
+        _ext_univ_error_spec("beta_a_negative", "beta", (-1.0, 1.0)),
+        _ext_univ_error_spec("beta_b_zero", "beta", (1.0, 0.0)),
+        _ext_univ_error_spec("beta_b_negative", "beta", (1.0, -1.0)),
+        _ext_univ_error_spec("beta_both_zero", "beta", (0.0, 0.0)),
+        _ext_univ_error_spec("chisquare_df_zero", "chisquare", (0.0,)),
+        _ext_univ_error_spec("chisquare_df_negative", "chisquare", (-1.0,)),
+        _ext_univ_error_spec(
+            "chisquare_df_negative_zero", "chisquare", (-0.0,)
+        ),
+        _ext_univ_error_spec("f_dfnum_zero", "f", (0.0, 1.0)),
+        _ext_univ_error_spec("f_dfnum_negative", "f", (-1.0, 1.0)),
+        _ext_univ_error_spec("f_dfden_zero", "f", (1.0, 0.0)),
+        _ext_univ_error_spec("f_dfden_negative", "f", (1.0, -1.0)),
+        _ext_univ_error_spec("f_both_zero", "f", (0.0, 0.0)),
+        _ext_univ_error_spec("standard_t_df_zero", "standard_t", (0.0,)),
+        _ext_univ_error_spec(
+            "standard_t_df_negative", "standard_t", (-1.0,)
+        ),
+        _ext_univ_error_spec(
+            "standard_t_df_negative_zero", "standard_t", (-0.0,)
+        ),
+        _ext_univ_error_spec(
+            "lognormal_sigma_negative", "lognormal", (0.0, -1.0)
+        ),
+        _ext_univ_error_spec(
+            "lognormal_sigma_negative_zero", "lognormal", (0.0, -0.0)
+        ),
+        _ext_univ_error_spec(
+            "logistic_scale_negative", "logistic", (0.0, -1.0)
+        ),
+        _ext_univ_error_spec(
+            "logistic_scale_negative_zero", "logistic", (0.0, -0.0)
+        ),
+        _ext_univ_error_spec("weibull_a_negative", "weibull", (-1.0,)),
+        _ext_univ_error_spec(
+            "weibull_a_negative_zero", "weibull", (-0.0,)
+        ),
+        _ext_univ_error_spec("pareto_a_zero", "pareto", (0.0,)),
+        _ext_univ_error_spec("pareto_a_negative", "pareto", (-1.0,)),
+        _ext_univ_error_spec(
+            "pareto_a_negative_zero", "pareto", (-0.0,)
+        ),
+        _ext_univ_error_spec("rayleigh_scale_negative", "rayleigh", (-1.0,)),
+        _ext_univ_error_spec(
+            "rayleigh_scale_negative_zero", "rayleigh", (-0.0,)
+        ),
+        _ext_univ_error_spec(
+            "laplace_scale_negative", "laplace", (0.0, -1.0)
+        ),
+        _ext_univ_error_spec(
+            "laplace_scale_negative_zero", "laplace", (0.0, -0.0)
+        ),
+        _ext_univ_error_spec(
+            "triangular_left_eq_right", "triangular", (1.0, 1.0, 1.0)
+        ),
+        _ext_univ_error_spec(
+            "triangular_mode_gt_right", "triangular", (0.0, 1.5, 1.0)
+        ),
+        _ext_univ_error_spec(
+            "triangular_left_gt_mode", "triangular", (1.0, 0.5, 1.0)
+        ),
+        {
+            "label": "multinomial_n_negative",
+            "kind": "multinomial",
+            "n": -1,
+            "pvals_hex": [_hex_float(0.5), _hex_float(0.5)],
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_negative",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": [_hex_float(-0.1), _hex_float(1.1)],
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_gt_one",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": [_hex_float(1.5), _hex_float(-0.5)],
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_nan",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": ["nan", _hex_float(1.0)],
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_inf",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": ["inf", _hex_float(0.0)],
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_empty",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": [],
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_scalar",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_scalar_hex": _hex_float(0.5),
+            "size": None,
+        },
+        {
+            "label": "multinomial_pvals_sum_gt_one",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": [
+                _hex_float(0.6),
+                _hex_float(0.6),
+                _hex_float(0.1),
+            ],
+            "size": None,
+        },
+        {
+            "label": "multinomial_negative_size",
+            "kind": "multinomial",
+            "n": 10,
+            "pvals_hex": [_hex_float(0.5), _hex_float(0.5)],
+            "size": -1,
+        },
+        {
+            "label": "dirichlet_alpha_negative",
+            "kind": "dirichlet",
+            "alpha_hex": [_hex_float(-1.0), _hex_float(1.0)],
+            "size": None,
+        },
+        {
+            "label": "dirichlet_alpha_2d",
+            "kind": "dirichlet",
+            "alpha_2d_hex": [
+                [_hex_float(1.0), _hex_float(2.0)],
+                [_hex_float(3.0), _hex_float(4.0)],
+            ],
+            "size": None,
+        },
+        {
+            "label": "dirichlet_alpha_scalar",
+            "kind": "dirichlet",
+            "alpha_scalar_hex": _hex_float(1.0),
+            "size": None,
+        },
+        {
+            "label": "mvn_mean_cov_length_mismatch",
+            "kind": "mvn",
+            "mean_hex": [
+                _hex_float(0.0),
+                _hex_float(1.0),
+                _hex_float(2.0),
+            ],
+            "cov_shape": [2, 2],
+            "cov_hex": [
+                _hex_float(1.0),
+                _hex_float(0.0),
+                _hex_float(0.0),
+                _hex_float(1.0),
+            ],
+            "size": None,
+            "method": "svd",
+            "check_valid": "warn",
+        },
+        {
+            "label": "mvn_cov_not_2d_square",
+            "kind": "mvn",
+            "mean_hex": [_hex_float(0.0), _hex_float(1.0)],
+            "cov_shape": [1, 2],
+            "cov_hex": [_hex_float(1.0), _hex_float(0.0)],
+            "size": None,
+            "method": "svd",
+            "check_valid": "warn",
+        },
+        {
+            "label": "mvn_mean_0d",
+            "kind": "mvn",
+            "mean_0d_hex": _hex_float(0.0),
+            "cov_shape": [1, 1],
+            "cov_hex": [_hex_float(1.0)],
+            "size": None,
+            "method": "svd",
+            "check_valid": "warn",
+        },
+        {
+            "label": "mvn_invalid_method",
+            "kind": "mvn",
+            "mean_hex": [_hex_float(0.0), _hex_float(1.0)],
+            "cov_shape": [2, 2],
+            "cov_hex": [
+                _hex_float(1.0),
+                _hex_float(0.5),
+                _hex_float(0.5),
+                _hex_float(2.0),
+            ],
+            "size": None,
+            "method": "bad",
+            "check_valid": "warn",
+        },
+        {
+            "label": "mvn_not_psd_raise",
+            "kind": "mvn",
+            "mean_hex": [_hex_float(0.0), _hex_float(1.0)],
+            "cov_shape": [2, 2],
+            "cov_hex": [
+                _hex_float(1.0),
+                _hex_float(3.0),
+                _hex_float(2.0),
+                _hex_float(1.0),
+            ],
+            "size": None,
+            "method": "svd",
+            "check_valid": "raise",
+        },
+        {
+            "label": "mvn_nonfinite_cov_svd",
+            "kind": "mvn",
+            "mean_hex": [_hex_float(0.0), _hex_float(1.0)],
+            "cov_shape": [2, 2],
+            "cov_hex": [
+                "nan",
+                _hex_float(0.0),
+                _hex_float(0.0),
+                _hex_float(1.0),
+            ],
+            "size": None,
+            "method": "svd",
+            "check_valid": "warn",
+        },
+        {
+            "label": "mvn_cholesky_not_pd",
+            "kind": "mvn",
+            "mean_hex": [_hex_float(0.0), _hex_float(1.0)],
+            "cov_shape": [2, 2],
+            "cov_hex": [
+                _hex_float(1.0),
+                _hex_float(2.0),
+                _hex_float(2.0),
+                _hex_float(1.0),
+            ],
+            "size": None,
+            "method": "cholesky",
+            "check_valid": "warn",
+        },
+        {
+            "label": "mvn_negative_size",
+            "kind": "mvn",
+            "mean_hex": [_hex_float(0.0), _hex_float(1.0)],
+            "cov_shape": [2, 2],
+            "cov_hex": [
+                _hex_float(1.0),
+                _hex_float(0.0),
+                _hex_float(0.0),
+                _hex_float(1.0),
+            ],
+            "size": -1,
+            "method": "svd",
+            "check_valid": "warn",
+        },
+    ]
+    return specs
+
+
+def _ext_error_call(rng: np.random.Generator, spec: dict) -> None:
+    kind = spec["kind"]
+    size = _ext_call_size(spec.get("size"))
+    if kind == "univariate":
+        args = [_from_hex_float(v) for v in spec["args_hex"]]
+        getattr(rng, spec["method"])(*args, size=size)
+    elif kind == "multinomial":
+        if "pvals_scalar_hex" in spec:
+            pvals = _from_hex_float(spec["pvals_scalar_hex"])
+        else:
+            pvals = np.array(
+                [_from_hex_float(v) for v in spec["pvals_hex"]],
+                dtype=np.float64,
+            )
+        rng.multinomial(spec["n"], pvals, size=size)
+    elif kind == "dirichlet":
+        if "alpha_scalar_hex" in spec:
+            alpha = _from_hex_float(spec["alpha_scalar_hex"])
+        elif "alpha_2d_hex" in spec:
+            alpha = np.array(
+                [
+                    [_from_hex_float(v) for v in row]
+                    for row in spec["alpha_2d_hex"]
+                ],
+                dtype=np.float64,
+            )
+        else:
+            alpha = np.array(
+                [_from_hex_float(v) for v in spec["alpha_hex"]],
+                dtype=np.float64,
+            )
+        rng.dirichlet(alpha, size=size)
+    elif kind == "mvn":
+        if "mean_0d_hex" in spec:
+            mean = np.array(
+                _from_hex_float(spec["mean_0d_hex"]), dtype=np.float64
+            )
+        else:
+            mean = np.array(
+                [_from_hex_float(v) for v in spec["mean_hex"]],
+                dtype=np.float64,
+            )
+        rows, cols = spec["cov_shape"]
+        flat = [_from_hex_float(v) for v in spec["cov_hex"]]
+        cov = np.array(flat, dtype=np.float64).reshape(rows, cols)
+        rng.multivariate_normal(
+            mean,
+            cov,
+            size=size,
+            check_valid=spec["check_valid"],
+            method=spec["method"],
+        )
+    else:
+        raise AssertionError(f"unknown kind {kind!r}")
+
+
+def _validate_extended_error_specs() -> list[dict]:
+    validated = []
+    import warnings
+
+    for spec in _ext_extended_error_specs():
+        rng = np.random.Generator(np.random.PCG64(0))
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                _ext_error_call(rng, spec)
+        except Exception as exc:  # noqa: BLE001 - record exact NumPy error
+            entry = dict(spec)
+            entry["expected_exception"] = type(exc).__name__
+            entry["expected_message"] = str(exc)
+            validated.append(entry)
+        else:
+            raise AssertionError(
+                f"expected error for {spec['label']!r}, but call succeeded"
+            )
+    return validated
+
+
+def gen_extended_vectors() -> tuple[dict, dict]:
+    if np.random.default_rng(42).bit_generator.__class__ is not np.random.PCG64:
+        raise AssertionError("default_rng no longer uses PCG64")
+    for seed in EXTENDED_SEEDS:
+        if (
+            np.random.default_rng(seed).bit_generator.state
+            != np.random.PCG64(seed).state
+        ):
+            raise AssertionError(
+                f"default_rng({seed}) state differs from Generator(PCG64({seed}))"
+            )
+
+    univariate = _gen_ext_univariate_sections()
+    sections = {
+        **univariate,
+        "multinomial": _gen_ext_multinomial_section(),
+        "dirichlet": _gen_ext_dirichlet_section(),
+        "multivariate_normal": _gen_ext_mvn_section(),
+    }
+    error_cases = _validate_extended_error_specs()
+
+    coverage = {}
+    for name, cases in sections.items():
+        values = 0
+        for case in cases:
+            if "values_hex" in case:
+                values += len(case["values_hex"])
+            else:
+                values += len(case["values"])
+        coverage[name] = {"cases": len(cases), "values": values}
+
+    api_contract_notes = {
+        "generator": (
+            "All vectors use np.random.Generator(np.random.PCG64(seed)); "
+            "default_rng(seed) is verified to produce identical PCG64 state "
+            "for seeds 0, 1, 42, 1234 and matches pcg64.json."
+        ),
+        "encoding": (
+            "Univariate and multivariate float outputs and float parameters "
+            "are exact Python float.hex() strings (plus 'nan', 'inf', '-inf'); "
+            "multinomial outputs are exact JSON integers. Every record stores "
+            "output_shape (C-order flattened values), final PCG64 "
+            "has_uint32/uinteger cache fields, and the final 128-bit "
+            "PCG64 state.state as hex."
+        ),
+        "sizes": (
+            "Univariate sections cover sizes 0, 1, 2, 5, 16 across seeds; "
+            "each also includes representative scalar (size=None), size=100, "
+            "and tuple-size (2,3) cases. Multivariate sections cover "
+            "size=None, 0, 1, 2, 5, 16, and tuple size (2,3), recording the "
+            "NumPy output shape (size + (k,) for multinomial/dirichlet, "
+            "size + (N,) for multivariate_normal; size=None drops the size "
+            "axis and returns (k,) or (N,))."
+        ),
+        "algorithms": {
+            "standard_gamma": (
+                "random_standard_gamma (distributions.c): shape==1 -> "
+                "standard_exponential (Ziggurat); shape==0 -> 0.0 without "
+                "drawing; shape<1 -> Johnk/boost rejection loop drawing U and "
+                "standard_exponential with pow/log; shape>1 -> Marsaglia-Tsang "
+                "using standard_normal, sqrt, pow/cube, next_double and log."
+            ),
+            "gamma": (
+                "scale * random_standard_gamma(shape). shape==0 consumes no "
+                "draws; scale==0 still draws standard_gamma then multiplies by "
+                "0. Negative shape/scale (including -0.0) rejected; NaN/inf "
+                "parameters are accepted and propagate (nonfinite branches "
+                "still consume draws)."
+            ),
+            "beta": (
+                "random_beta (distributions.c). When a<=1 and b<=1: if both "
+                "are < 3e-103 uses one next_double and returns (a+b)*U < a "
+                "(0/1); otherwise Johnk's algorithm draws two next_doubles, "
+                "X=pow(U,1/a), Y=pow(V,1/b), rejects until X+Y<=1 and U+V>0, "
+                "then returns X/(X+Y), with log/exp fallback if X or Y "
+                "underflows. Otherwise draws standard_gamma(a) and "
+                "standard_gamma(b) and returns Ga/(Ga+Gb)."
+            ),
+            "chisquare": "2.0 * random_standard_gamma(df/2.0).",
+            "f": (
+                "random_f: subexpr1=random_chisquare(dfnum)*dfden; "
+                "subexpr2=random_chisquare(dfden)*dfnum; returns "
+                "subexpr1/subexpr2 (two gamma draws; order matters for "
+                "stream consumption)."
+            ),
+            "standard_t": (
+                "random_standard_t: draws standard_normal then "
+                "standard_gamma(df/2); returns "
+                "sqrt(df/2)*num/sqrt(denom)."
+            ),
+            "lognormal": (
+                "exp(random_normal(mean, sigma)) = "
+                "exp(mean + sigma*standard_normal). sigma==0 still consumes "
+                "standard_normal draws and returns exp(mean)."
+            ),
+            "logistic": (
+                "random_logistic: draws U=next_double; if U>0 returns "
+                "loc + scale*log(U/(1-U)); U==0 recurses to draw again. "
+                "scale==0 still consumes next_double and returns loc."
+            ),
+            "weibull": (
+                "random_weibull: a==0 returns 0.0 without drawing; otherwise "
+                "pow(random_standard_exponential, 1/a) (Ziggurat exponential)."
+            ),
+            "pareto": (
+                "random_pareto (Pareto II/Lomax): "
+                "expm1(random_standard_exponential / a)."
+            ),
+            "rayleigh": (
+                "random_rayleigh: scale * sqrt(2*random_standard_exponential) "
+                "(Ziggurat exponential)."
+            ),
+            "laplace": (
+                "random_laplace: U=next_double; if U>=0.5 returns "
+                "loc - scale*log(2-U-U); else if U>0 returns "
+                "loc + scale*log(U+U); U==0 recurses."
+            ),
+            "triangular": (
+                "random_triangular: base=right-left, leftbase=mode-left, "
+                "ratio=leftbase/base, leftprod=leftbase*base, "
+                "rightprod=(right-mode)*base; U=next_double; if U<=ratio "
+                "left+sqrt(U*leftprod) else right-sqrt((1-U)*rightprod)."
+            ),
+            "multinomial": (
+                "random_multinomial (distributions.c): sequential binomial "
+                "splitting over categories j=0..d-2 with probability "
+                "pvals[j]/remaining_p and remaining total dn, stopping if "
+                "dn<=0; last category receives leftover dn. Each binomial "
+                "uses random_binomial (inversion when p*n<=30 else BTPE, with "
+                "the n->n-result complement when p>0.5). pvals last element "
+                "is assumed to be remaining probability; sum(pvals[:-1]) must "
+                "be <= 1 + 1e-12, not necessarily equal to 1."
+            ),
+            "dirichlet": (
+                "Python/Cython dirichlet: alpha cast to C-contiguous float64 "
+                "1-D, alpha<0 rejected (alpha==0 and NaN allowed). If k>0 and "
+                "alpha.max()<0.1 uses stick-breaking with k-1 random_beta "
+                "draws (alpha[j], suffix-sum alpha[j+1:]), breaking early if "
+                "the remaining suffix sum is 0; all-zero alpha returns zeros "
+                "without drawing. Otherwise draws one random_standard_gamma "
+                "per component and normalizes by the sum."
+            ),
+            "multivariate_normal": (
+                "Python/Cython multivariate_normal: draws standard_normal "
+                "with shape=size+(N,) (C order), reshapes to (-1,N), casts "
+                "cov to float64, factors cov (method='svd' default: "
+                "u*sqrt(s) from np.linalg.svd; 'eigh': u*sqrt(abs(s)) from "
+                "np.linalg.eigh; 'cholesky': lower Cholesky factor), then "
+                "computes mean + x @ factor.T and reshapes to size+(N,). "
+                "size=None yields (N,). size=0 draws no normals. "
+                "check_valid='warn' default validates PSD via allclose / "
+                "eigenvalue tolerance; method='cholesky' bypasses check_valid "
+                "and raises LinAlgError if not positive definite."
+            ),
+        },
+        "exactness": {
+            "arithmetic_exact_stream": (
+                "RNG stream consumption is deterministic for each branch and "
+                "captured by final_state_hex. Pure arithmetic branches "
+                "(standard_gamma shape==0; weibull a==0; gamma scale "
+                "multiply; rayleigh scale multiply; multivariate_normal "
+                "standard_normal stream placement) have exact integer stream "
+                "consumption, but most output values depend on libm or LAPACK "
+                "as noted below."
+            ),
+            "libm_dependent": (
+                "standard_gamma/gamma/chisquare/f/standard_t/beta/"
+                "lognormal/logistic/weibull/pareto/rayleigh/laplace/"
+                "triangular and the gamma/beta paths in dirichlet call libm "
+                "functions (exp, log, log1p, expm1, pow, sqrt) and/or "
+                "Ziggurat standard_normal/standard_exponential fallback "
+                "log1p/exp. Across platforms/libm versions outputs (and "
+                "rarely branch decisions near acceptance thresholds) can "
+                "diverge by a few ULP or alter retry counts. Treat these as "
+                "same-platform exact vectors with documented ULP tolerance "
+                "for cross-platform tests; compare final_state_hex exactly "
+                "only on the canonical platform/backend."
+            ),
+            "fma_caveats": (
+                "Expressions like loc + scale*x, left + sqrt(...), "
+                "1 - 0.0331*..., mean + x @ factor.T, and binomial BTPE "
+                "arithmetic can be contracted to FMA by NumPy's arm64 build, "
+                "differing by 1 ULP from separately rounded multiply+add. "
+                "Reproduce with FMA or allow a small ULP tolerance."
+            ),
+            "linalg_dependent": (
+                "multivariate_normal outputs depend on NumPy/LAPACK "
+                "np.linalg.svd / eigh / cholesky factor values and signs. "
+                "SVD/eigh factor sign/order can differ across LAPACK builds "
+                "or when singular values are repeated, changing per-coordinate "
+                "draws even with identical standard_normal stream; "
+                "method='cholesky' is the most stable cross-backend choice. "
+                "The stored vectors reproduce exactly with the canonical "
+                "NumPy 2.5.5 arm64 LAPACK build; cross-platform tests should "
+                "use tolerance or compare the factor-based formula with the "
+                "platform's own factorization."
+            ),
+            "multinomial": (
+                "multinomial draws are integer outputs driven by "
+                "random_binomial; inversion initializes exp(n*log1p(-p)) and "
+                "BTPE uses sqrt/log/log-based acceptance, so branch choices "
+                "and retry counts are libm-dependent even though outputs are "
+                "integers. Cases n=0, p=0 category, and single-category "
+                "p=1 take no-draw or deterministic paths; p=1 first category "
+                "consumes draws via inversion. Use same-platform exactness or "
+                "tolerance-aware tests."
+            ),
+        },
+        "error_contracts": (
+            "error_cases stores exact exception class name and message for "
+            "scalar parameter bounds (gamma shape/scale, beta a/b, chisquare/"
+            "f/t df, lognormal sigma, logistic/laplace scale, weibull/pareto/"
+            "rayleigh parameters, triangular ordering), invalid multinomial "
+            "n/pvals/sum/size, invalid dirichlet alpha shape/negative, and "
+            "multivariate_normal mean/cov shape, invalid method, non-PSD "
+            "check_valid='raise' ValueError, non-finite cov LinAlgError, "
+            "cholesky non-PD LinAlgError, and negative size. LAPACK-derived "
+            "LinAlgError messages may vary across linear algebra backends."
+        ),
+    }
+
+    obj = {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "Generator(np.random.PCG64(seed)) extended distribution vectors: "
+            "standard_gamma, gamma, beta, chisquare, f, standard_t, "
+            "lognormal, logistic, weibull, pareto, rayleigh, laplace, "
+            "triangular, multinomial, dirichlet, and multivariate_normal. "
+            "Floats are exact Python float.hex() strings; multinomial outputs "
+            "are exact JSON integers; every record stores output shape, final "
+            "PCG64 32-bit cache fields, and final 128-bit state."
+        ),
+        "api_contract_notes": api_contract_notes,
+        "coverage": coverage,
+        "cases": sections,
+        "error_cases": error_cases,
+    }
+    return obj, coverage
+
+
+def render_extended_summary(obj: dict) -> str:
+    lines = [
+        "# Extended `Generator` distribution vector coverage",
+        "",
+        f"Generated by `generate_vectors.py` against NumPy {obj['numpy_version']}.",
+        "Source data: `vectors/extended.json` (schema version "
+        f"{obj['schema_version']}).",
+        "",
+        "All cases use `np.random.Generator(np.random.PCG64(seed))` with fresh "
+        "seeds `0`, `1`, `42`, `1234`. Float outputs and float parameters are "
+        "exact `float.hex()` strings (plus `nan`/`inf`/`-inf`); multinomial "
+        "outputs are exact decimal JSON integers. Values are flattened in C "
+        "order and accompanied by `output_shape`. Every case records final "
+        "`has_uint32` / `uinteger` PCG64 cache fields and the final 128-bit "
+        "`state.state` hex.",
+        "",
+        "| Section | Cases | Output values |",
+        "|---|---:|---:|",
+    ]
+    for name, info in obj["coverage"].items():
+        lines.append(f"| `{name}` | {info['cases']} | {info['values']} |")
+    lines += [
+        f"| `error_cases` | {len(obj['error_cases'])} | — |",
+        "",
+        "## Coverage",
+        "",
+        "- Univariate: `standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, "
+        "`standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, "
+        "`rayleigh`, `laplace`, and `triangular`. Parameter grids cover "
+        "shapes <1, ==1, >1, tiny and large values; scales including 0, 1 "
+        "and 2.5; beta tiny-threshold, Johnk (both <=1) and gamma path; "
+        "lognormal sigma=0; weibull a=0; rayleigh/laplace/logistic scale=0; "
+        "triangular interior, left==mode, mode==right and negative/wide "
+        "intervals. Sizes 0, 1, 2, 5, 16 for all parameter combinations plus "
+        "representative scalar (size=None), size=100, and tuple size (2,3) "
+        "cases.",
+        "- `multinomial`: n {0,1,5,10,20,100} and category counts 1..4, "
+        "including zero probabilities, p=1, pvals sum <=1 with last category "
+        "as remainder, sizes None/0/1/2/5/16/(2,3), and size=100 "
+        "representative cases. Output shape is `size + (k,)` (or `(k,)` for "
+        "size=None); values sum to n per row.",
+        "- `dirichlet`: alpha vectors covering standard gamma path, "
+        "`alpha.max()<0.1` stick-breaking beta path, mixed zero/positive "
+        "alpha, all-zero alpha (no-draw zeros), single component, and tiny "
+        "alphas; sizes None/0/1/2/5/16/(2,3) and size=100. Output shape is "
+        "`size + (k,)` (or `(k,)` for size=None); rows sum to 1.",
+        "- `multivariate_normal`: 2-D and 3-D means/covariances including "
+        "identity, positively/negatively correlated, diagonal, positive "
+        "semidefinite singular, and zero covariance; default `method='svd'` "
+        "for all plus `eigh` and `cholesky` for three positive-definite "
+        "cases; sizes None/0/1/2/5/16/(2,3). Output shape is `size + (N,)` "
+        "with `mean` along the last axis and covariance `(N,N)`; size=None "
+        "returns `(N,)`, size=0 returns `(0,N)` without consuming draws.",
+        "",
+        "## Algorithms and exactness (NumPy 2.5.5)",
+        "",
+        "- `standard_gamma` (`random_standard_gamma`): shape==1 -> "
+        "standard_exponential (Ziggurat); shape==0 -> 0.0 with **no draws**; "
+        "shape<1 -> Johnk/boost loop with `pow`/`log` and "
+        "standard_exponential; shape>1 -> Marsaglia-Tsang with "
+        "standard_normal, `sqrt`, cube and `log` acceptance (fast squeeze "
+        "`U < 1 - 0.0331*X^4` then log check).",
+        "- `gamma`: `scale * random_standard_gamma(shape)`. `scale==0` still "
+        "consumes the gamma draws; `shape==0` consumes no draws. Negative "
+        "shape/scale (including `-0.0`) rejected; NaN/inf accepted and "
+        "propagate (consuming draws on the nonfinite path).",
+        "- `beta` (`random_beta`): for `a<=1 && b<=1`, both below "
+        "`3e-103` uses one uniform threshold `(a+b)*U < a`; otherwise Johnk's "
+        "algorithm draws two uniforms per trial (`pow(U,1/a)`, `pow(V,1/b)`, "
+        "accept `X+Y<=1 && U+V>0`, log/exp fallback underflow). For a>1 or "
+        "b>1 draws `standard_gamma(a)` then `standard_gamma(b)` and returns "
+        "`Ga/(Ga+Gb)`.",
+        "- `chisquare`: `2 * standard_gamma(df/2)`. `f`: "
+        "`(chisquare(dfnum)*dfden)/(chisquare(dfden)*dfnum)`. `standard_t`: "
+        "`sqrt(df/2)*standard_normal/sqrt(standard_gamma(df/2))`.",
+        "- `lognormal`: `exp(mean + sigma*standard_normal)` (normal draws "
+        "even at sigma=0). `logistic`: `loc + scale*log(U/(1-U))` with "
+        "`U==0` retry. `weibull`: `pow(standard_exponential, 1/a)` (a=0 "
+        "returns 0 without drawing). `pareto`: "
+        "`expm1(standard_exponential/a)`. `rayleigh`: "
+        "`scale*sqrt(2*standard_exponential)`. `laplace`: uses one uniform "
+        "and `log(2-2U)` / `log(2U)` with `U==0` retry. `triangular`: "
+        "inverse-CDF with `sqrt(U*leftprod)` / `sqrt((1-U)*rightprod)`.",
+        "- `multinomial` (`random_multinomial`): sequential "
+        "`random_binomial(pvals[j]/remaining_p, dn)` for j=0..d-2 with early "
+        "stop when `dn<=0`; final category receives remainder. Binomial uses "
+        "inversion for p*n<=30 and BTPE otherwise, with complement p>0.5. "
+        "`sum(pvals[:-1]) <= 1 + 1e-12` is validated; last element is "
+        "implicit remainder.",
+        "- `dirichlet`: if `k>0 && alpha.max()<0.1` uses stick-breaking with "
+        "`random_beta(alpha[j], suffix_sum[j+1])` (early break on zero "
+        "suffix; all-zero alpha returns zeros without drawing). Otherwise "
+        "draws `standard_gamma(alpha[j])` per component and divides by the "
+        "sum. Output shape `size + (k,)`.",
+        "- `multivariate_normal`: draws `standard_normal(size + (N,))`, "
+        "reshapes to `(-1,N)`, factors `cov` via `np.linalg.svd` (`u*"
+        "sqrt(s)`), `eigh` (`u*sqrt(abs(s))`), or `cholesky` (lower factor), "
+        "then computes `mean + x @ factor.T` and reshapes to `size + (N,)`.",
+        "",
+        "### Exactness and tolerance caveats",
+        "",
+        "- **Same-platform exact, libm-dependent**: gamma-family, beta, "
+        "chisquare, f, t, lognormal, logistic, weibull, pareto, rayleigh, "
+        "laplace, triangular, dirichlet gamma/beta normalization, and "
+        "multinomial integer draws all depend on platform libm "
+        "(`exp`/`log`/`log1p`/`expm1`/`pow`/`sqrt`) and Ziggurat "
+        "fallback math. Outputs may drift by a few ULP across libm versions "
+        "and rare near-threshold draws can change acceptance/retry counts "
+        "(and therefore streams). Treat vectors as canonical same-platform "
+        "references with documented ULP tolerance for cross-platform tests.",
+        "- **FMA contraction**: NumPy's arm64 build can contract "
+        "`loc + scale*x`, `mean + x @ factor.T`, triangular/rayleigh "
+        "expressions and binomial acceptance arithmetic into FMA, differing "
+        "by 1 ULP from separate multiply+add. Use FMA or a small ULP "
+        "tolerance.",
+        "- **LAPACK-dependent (`multivariate_normal`)**: SVD/eigh factor "
+        "signs/order (especially repeated/zero singular values) and Cholesky "
+        "rounding depend on the LAPACK/BLAS build. Stored draws reproduce "
+        "exactly with the canonical NumPy 2.5.5 arm64 LAPACK; cross-platform "
+        "tests should apply tolerance or recompute the factor with the "
+        "platform linalg and compare against the raw standard-normal stream. "
+        "`method='cholesky'` is the most portable exact-factor choice.",
+        "- **Stream/state exactness**: final `state.state` and cache fields "
+        "are exact for each branch on the canonical backend; when libm/FMA "
+        "differences alter a rejection decision they can diverge. "
+        "Deterministic no-draw cases (`standard_gamma(0)`, `weibull(0)`, "
+        "zero-size arrays, all-zero dirichlet in stick-breaking path) have "
+        "exact stream preservation.",
+        "",
+        "## Error contracts",
+        "",
+        "- Univariate bounds: `gamma` shape/scale < 0 (including `-0.0`) -> "
+        "`ValueError: shape < 0` / `scale < 0`; `standard_gamma` shape < 0 -> "
+        "`shape < 0`; `beta` a/b <= 0 -> `a <= 0` / `b <= 0`; `chisquare` "
+        "df <= 0 -> `df <= 0`; `f` -> `dfnum <= 0` / `dfden <= 0`; "
+        "`standard_t` `df <= 0`; `lognormal` `sigma < 0`; "
+        "`logistic`/`laplace`/`rayleigh` `scale < 0`; `weibull` `a < 0` "
+        "(a=0 valid); `pareto` `a <= 0`; `triangular` `left == right`, "
+        "`mode > right`, `left > mode`.",
+        "- Multinomial: `n < 0`; pvals outside [0,1]/NaN -> `pvals < 0, "
+        "pvals > 1 or pvals contains NaNs`; empty/last dim 0 -> `pvals must "
+        "have at least 1 dimension and the last dimension of pvals must be "
+        "greater than 0`; `sum(pvals[:-1]) > 1.0`; negative size.",
+        "- Dirichlet: `alpha < 0`; 2-D alpha rejected by 1-D C-contiguous "
+        "conversion; scalar alpha -> `TypeError: len() of unsized object`.",
+        "- Multivariate normal: `mean and cov must have same length`; "
+        "`cov must be 2 dimensional and square`; `mean must be 1 dimensional`; "
+        "invalid method -> `method must be one of {'eigh', 'svd', "
+        "'cholesky'}`; non-PSD with `check_valid='raise'` -> `covariance is "
+        "not symmetric positive-semidefinite.`; non-finite cov SVD -> "
+        "`LinAlgError: SVD did not converge`; non-PD Cholesky -> `LinAlgError` "
+        "(LAPACK message).",
+        "- `error_cases` records exact exception class and message for every "
+        "contract case above.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output + manifest
 # ---------------------------------------------------------------------------
 
@@ -4876,6 +6112,7 @@ def generate_all() -> None:
     continuous_obj, _ = gen_continuous_vectors()
     sampling_obj, _ = gen_sampling_vectors()
     discrete_obj, _ = gen_discrete_vectors()
+    extended_obj, _ = gen_extended_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
@@ -4884,6 +6121,7 @@ def generate_all() -> None:
         "continuous.json": continuous_obj,
         "sampling.json": sampling_obj,
         "discrete.json": discrete_obj,
+        "extended.json": extended_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -4901,6 +6139,10 @@ def generate_all() -> None:
     )
     (VECTORS_DIR / "DISCRETE.md").write_text(
         render_discrete_summary(discrete_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "EXTENDED.md").write_text(
+        render_extended_summary(extended_obj),
         encoding="utf-8",
     )
 

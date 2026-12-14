@@ -7,7 +7,7 @@
   "platform_note": "informational; Darwin arm64",
   "generator": {
     "file": "generate_vectors.py",
-    "sha256": "572370b713abd729e67de06f68bcf23f1f3fa9ce0003e789d9cc1ec7ebdcc00e"
+    "sha256": "35ebb1a4e5dacd7cca78340c9b3cecba7e784cc56e136c0b01cc16d3f3c1694f"
   },
   "vector_files": {
     "continuous.json": {
@@ -17,6 +17,10 @@
     "discrete.json": {
       "sha256": "a954de59b73da0798f39531049bac38b7bbcbb94925445146fd0408e340924b1",
       "bytes": 1208247
+    },
+    "extended.json": {
+      "sha256": "538b7a982a91b1463be433662e431bd7cff6bd8128ba5f677d49ab92c4da60af",
+      "bytes": 2520148
     },
     "integers_dtypes.json": {
       "sha256": "ab98b44cf3ce70a75af88310e067da0444df703f734ac87fad8a380be0d4a4bf",

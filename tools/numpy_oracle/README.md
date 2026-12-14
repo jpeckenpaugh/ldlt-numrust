@@ -43,6 +43,8 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/SAMPLING.md` | Human-readable sampling coverage, NumPy Fisher-Yates/Floyd/weighted-choice algorithm notes, probability tolerance boundaries, and error contract summary (not part of the checksummed manifest) |
 | `vectors/discrete.json` | `Generator` discrete distributions with `PCG64`: `binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, dedicated BTPE/PTRS/HRUA/logseries branch seeds, a mixed sequential cache-state sequence, and exact error contracts |
 | `vectors/DISCRETE.md` | Human-readable discrete-distribution coverage, arithmetic-exact vs libm-dependent branch notes, and edge/error contract summary (not part of the checksummed manifest) |
+| `vectors/extended.json` | `Generator` extended distributions with `PCG64`: `standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, plus `multinomial`, `dirichlet`, `multivariate_normal` (branch/parameter grids, output shapes/order, exact values/float hex, final PCG64 cache+128-bit state, and exact error contracts) |
+| `vectors/EXTENDED.md` | Human-readable extended-distribution coverage, branch/algorithm notes, libm/FMA/LAPACK exactness caveats, multivariate shape/axis ordering, and error contract summary (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator script's SHA-256, and the SHA-256/size of every vector
@@ -176,6 +178,48 @@ includes:
   same-platform exact rather than cross-platform bit-exact. See
   `vectors/DISCRETE.md`.
 
+For `extended.json`, every case uses
+`np.random.Generator(np.random.PCG64(seed))` with fresh seeds `0`, `1`, `42`,
+`1234`. Float parameters/outputs are exact `float.hex()` strings (including
+`nan`/`inf`/`-inf`); multinomial outputs are exact JSON integers; values are
+flattened in C order with `output_shape` recorded; every case records final
+`has_uint32`/`uinteger` cache fields and the final 128-bit `state.state` hex.
+Coverage highlights:
+
+- Univariate (`standard_gamma`, `gamma`, `beta`, `chisquare`, `f`,
+  `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`,
+  `laplace`, `triangular`): shapes `<1`, `==1`, `>1`, tiny (`1e-4`, beta
+  `1e-104` tiny-threshold pair) and large (`100`); scales including `0`, `1`,
+  `2.5`; beta Johnk vs gamma branches; sizes `0,1,2,5,16` across seeds plus
+  representative scalar (`size=None`), `100`, and tuple `(2,3)`.
+- `multinomial`: n `{0,1,5,10,20,100}`, 1–4 categories, zero probabilities,
+  pvals with last-element implicit remainder, sizes `None/0/1/2/5/16/(2,3)`
+  and `100`; output shape `size+(k,)`. Sequential `random_binomial` splitting
+  consumes streams through binomial inversion/BTPE.
+- `dirichlet`: standard gamma-normalization path, `alpha.max() < 0.1`
+  stick-breaking beta path, mixed zero/positive alpha, all-zero alpha (no
+  draws, zeros), single component, tiny alphas; sizes
+  `None/0/1/2/5/16/(2,3)` and `100`; output shape `size+(k,)` and rows sum to
+  one.
+- `multivariate_normal`: 2-D/3-D means/covariances (identity, correlated,
+  diagonal, singular PSD, zero cov), default `method='svd'` plus `eigh` and
+  `cholesky` positive-definite cases; sizes `None/0/1/2/5/16/(2,3)`; output
+  shape `size+(N,)` with mean along the last axis (`(N,)` when `size=None`).
+- Exactness caveats: these algorithms call platform libm
+  (`exp`/`log`/`log1p`/`expm1`/`pow`/`sqrt`) and/or Ziggurat fallback math;
+  NumPy's arm64 build may also contract multiply+add into FMA.
+  `multivariate_normal` additionally depends on LAPACK SVD/eigh/Cholesky
+  factor values/signs/order (Cholesky is the most cross-backend stable).
+  Vectors are exact on the canonical NumPy 2.5.5 arm64 platform; use
+  documented ULP/tolerance bounds (or recompute the linalg factor) across
+  libm/LAPACK builds. Deterministic no-draw cases preserve stream state.
+- Error contracts record exact exception class/message for invalid shape/scale/
+  df/alpha/pvals/size/method/cov/PSD cases, including LAPACK `LinAlgError`
+  messages.
+
+See `vectors/EXTENDED.md` for per-section coverage counts and detailed
+algorithms/caveats.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -231,4 +275,16 @@ checks, and exact error contracts):
 
 ```sh
 .venv/bin/python verify_discrete.py
+```
+
+Verify the extended-distribution vectors against the pinned Python/NumPy
+oracle (public API reproduction of all 16 sections with shapes/order, final
+PCG64 cache+state, raw next_double mirrors for logistic/laplace/triangular,
+sequential-binomial multinomial mirror, dirichlet gamma/stick-breaking beta
+mirror, multivariate_normal standard-normal + linalg-factor mirror,
+no-draw/zero-size stream checks, structural row sums, EXTENDED.md sync, and
+exact error contracts):
+
+```sh
+.venv/bin/python verify_extended.py
 ```
