@@ -53,6 +53,8 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/PROMOTION.md` | Human-readable promotion/casting coverage, NEP 50/overflow/casting semantics, reference files, bounds encoding, and float-to-int exactness caveats (not part of the checksummed manifest) |
 | `vectors/array_semantics.json` | Core array semantics: `broadcast_shapes` compatible/error table, arithmetic/comparison/bitwise/logical/unary ufunc values/dtypes/hex/errors across bool/integer/float32/64 arrays with 0-d/1D/2D/3D broadcasting and integer overflow/special float/div-by-zero cases, basic indexing/slicing (negative steps, newaxis, ellipsis, shapes, exact errors) and assignment/view mutation, reductions (`sum`,`prod`,`min`,`max`,`mean`,`var`,`std`,`argmin`,`argmax`,`any`,`all`,`count_nonzero`) across dtypes/axes/keepdims/empty/NaN, sort/argsort stable/quicksort, unique flags/axis, and concatenate/stack basics |
 | `vectors/ARRAY_SEMANTICS.md` | Human-readable array-semantics coverage, ufunc/indexing/reduction/sorting/concat semantics, reference files, and exactness/tolerance caveats (not part of the checksummed manifest) |
+| `vectors/math_functions.json` | Phase 4 math oracle vectors: 31 unary and 14 binary float64/float32 ufuncs (`exp`…`square`; `power`, `float_power`, `hypot`, `arctan2`, `maximum`/`minimum`/`fmax`/`fmin`, `copysign`, `remainder`/`mod`, `divmod` pair, `logaddexp`/`logaddexp2`), special inputs (+0, -0, ±1, ±0.5, 2, 10, 1e-8, 1e8, ±subnormal, pi, e, ±inf, nan), explicit domain edges, deterministic seeded grids, exact IEEE input/output bit hex, output dtype, captured warnings, per-function complexity/domain/libm metadata, tolerance policy, and special-function availability probes |
+| `vectors/MATH_FUNCTIONS.md` | Human-readable math-function coverage, encoding, special-value table, tolerance/exactness policy, per-function complexity/domain/libm caveats, NaN/signed-zero/warning notes, and reference files (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator scripts' SHA-256 hashes (`generate_vectors.py` plus
@@ -316,6 +318,42 @@ reductions rely on libm/pairwise kernels; those and quicksort tie ordering are
 pinned to the canonical platform and carry documented tolerance/portability
 caveats in `vectors/ARRAY_SEMANTICS.md`.
 
+For `math_functions.json`, all unary/binary elementary ufuncs are evaluated
+on `np.float64` and `np.float32` scalars (float32 cases computed with
+`dtype=np.float32`; NumPy's `float_power` upcasts float32 inputs and returns
+float64, recorded per case as `output_dtype: "float64"`). Every function
+includes the full special-value set, explicit domain/overflow edges, and a
+deterministic seeded grid (seed from SHA-256 of `unary:<name>:<dtype>` or
+`binary:<name>:<dtype>`); binary functions add `(special, 2)`, `(2, special)`,
+curated signed-zero/NaN/±inf/subnormal cross-pairs, and seeded pair grids.
+Inputs/outputs are stored as fixed-width big-endian IEEE-754 bit hex (16
+nibbles float64, 8 nibbles float32) so signed zero and NaN bits are explicit;
+`divmod` stores `output_hex` as `[quotient_hex, remainder_hex]`. Each case
+records `function`, `kind`, input `dtype`, `output_dtype`, `input_kind`
+(`special`/`edge`/`grid`), label, input hex(es), output hex, and a `warnings`
+list of `'<Category>: <message>'` strings captured with errstate `warn` and
+warning filter `always` (empty when no warning). Per-function metadata
+classifies category, complexity, domain caveats, libm dependence, eval class,
+and recommended ULP bound:
+
+- **Exact (0 ULP)**: IEEE bit/selection/rounding operations (`abs`, `sign`,
+  `floor`, `ceil`, `trunc`, `rint`, `reciprocal`, `sqrt` finite results,
+  `square`, `maximum`, `minimum`, `fmax`, `fmin`, `copysign`); signed zero is
+  significant, NaN payload/sign bits are not portable.
+- **Near-exact (≤1 ULP)**: `deg2rad`/`rad2deg` constant multiplications.
+- **ULP (≤4 ULP)**: all libm-dependent functions (`exp*`, `log*`, trig,
+  hyperbolic/inverse, `cbrt`, `power`/`float_power`, `hypot`, `arctan2`,
+  `remainder`/`mod`/`divmod`, `logaddexp*`). Exact special-case contracts
+  (±inf/NaN/±0/overflow to inf/underflow to zero, warning presence/messages)
+  still apply; NaN outputs are stored as canonical positive quiet NaNs.
+
+NumPy 2.5.5 exposes no public `np.erf`/`np.erfc`/`np.gamma`/`np.lgamma` ufuncs
+and no `np.special` module (and `scipy` is not in the pinned environment);
+`np.euler_gamma` is the only related constant. The JSON
+`special_functions` section records these availability probes and notes that
+special-function vectors are absent (0 cases) rather than approximated. See
+`vectors/MATH_FUNCTIONS.md` for the full tables and caveats.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -423,4 +461,14 @@ sync):
 
 ```sh
 .venv/bin/python verify_array_semantics.py
+```
+
+Verify the math-function vectors against the pinned Python/NumPy oracle
+(schema/metadata/coverage, special-function availability probes,
+`np.euler_gamma`, special-input tables, exact replay of all 4,863 unary/binary
+cases with IEEE bit equality/output dtype/divmod pair/captured warning lists,
+and MATH_FUNCTIONS.md sync):
+
+```sh
+.venv/bin/python verify_math_functions.py
 ```

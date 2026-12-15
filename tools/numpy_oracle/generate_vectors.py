@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import platform
+import struct
 import sys
 import warnings
 from pathlib import Path
@@ -7897,6 +7898,1535 @@ def render_legacy_summary(obj: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Elementary / special math function vectors (Phase 4)
+# ---------------------------------------------------------------------------
+
+MATH_UNARY_FUNCTIONS = [
+    "exp",
+    "exp2",
+    "expm1",
+    "log",
+    "log2",
+    "log10",
+    "log1p",
+    "sqrt",
+    "cbrt",
+    "sin",
+    "cos",
+    "tan",
+    "arcsin",
+    "arccos",
+    "arctan",
+    "sinh",
+    "cosh",
+    "tanh",
+    "arcsinh",
+    "arccosh",
+    "arctanh",
+    "reciprocal",
+    "abs",
+    "sign",
+    "floor",
+    "ceil",
+    "trunc",
+    "rint",
+    "deg2rad",
+    "rad2deg",
+    "square",
+]
+
+MATH_BINARY_FUNCTIONS = [
+    "power",
+    "float_power",
+    "hypot",
+    "arctan2",
+    "maximum",
+    "minimum",
+    "fmax",
+    "fmin",
+    "copysign",
+    "remainder",
+    "mod",
+    "divmod",
+    "logaddexp",
+    "logaddexp2",
+]
+
+MATH_SPECIAL_FUNCTION_NAMES = ["erf", "erfc", "gamma", "lgamma"]
+MATH_SPECIAL_PROBES = MATH_SPECIAL_FUNCTION_NAMES + ["special"]
+
+MATH_TOLERANCE_POLICY = {
+    "exact": {
+        "max_ulps": 0,
+        "rule": (
+            "Bit-exact for finite/special values on IEEE-754 targets (sign of "
+            "zero is significant). NaN sign/payload bits are not guaranteed; "
+            "compare NaNs with isnan()."
+        ),
+    },
+    "near-exact": {
+        "max_ulps": 1,
+        "rule": (
+            "Exact IEEE arithmetic formula on the pinned vector, but a "
+            "reimplementation may round the embedded constant differently; "
+            "allow <=1 ULP."
+        ),
+    },
+    "ulp": {
+        "max_ulps": 4,
+        "rule": (
+            "Platform libm/NumPy ufunc kernel dependent (exp/log/trig/pow/"
+            "hypot/etc.); use <=4 ULP against these vectors across platforms, "
+            "or the same-platform libm for tighter parity. Exact special-case "
+            "value/sign contracts (NaN, +/-inf, +/-0, overflow/underflow to "
+            "inf/0) should still match; NaN payload/sign bits are not portable."
+        ),
+    },
+}
+
+MATH_SPECIAL_INPUT_SPECS = [
+    ("pos_zero", 0.0),
+    ("neg_zero", -0.0),
+    ("one", 1.0),
+    ("neg_one", -1.0),
+    ("half", 0.5),
+    ("neg_half", -0.5),
+    ("two", 2.0),
+    ("ten", 10.0),
+    ("tiny_1e-8", 1e-8),
+    ("large_1e8", 1e8),
+    ("subnormal", "__subnormal__"),
+    ("neg_subnormal", "__neg_subnormal__"),
+    ("pi", "__pi__"),
+    ("e", "__e__"),
+    ("pos_inf", math.inf),
+    ("neg_inf", -math.inf),
+    ("nan", math.nan),
+]
+
+
+def _math_dtype(dtype_name: str):
+    if dtype_name == "float64":
+        return np.float64
+    if dtype_name == "float32":
+        return np.float32
+    raise ValueError(f"unsupported math vector dtype: {dtype_name!r}")
+
+
+def _math_dtype_name(dtype) -> str:
+    name = str(np.dtype(dtype))
+    if name in ("float32", "float64"):
+        return name
+    raise ValueError(f"unexpected math result dtype: {name!r}")
+
+
+def _math_special_value(dtype_name: str, spec):
+    dt = _math_dtype(dtype_name)
+    if isinstance(spec, str):
+        if spec == "__subnormal__":
+            return dt(np.finfo(dt).smallest_subnormal)
+        if spec == "__neg_subnormal__":
+            return -dt(np.finfo(dt).smallest_subnormal)
+        if spec == "__pi__":
+            return dt(math.pi)
+        if spec == "__e__":
+            return dt(math.e)
+        raise ValueError(f"unknown math special input token: {spec!r}")
+    return dt(spec)
+
+
+def _math_scalar_hex(dtype_name: str, value) -> str:
+    if dtype_name == "float64":
+        bits = struct.unpack(">Q", struct.pack(">d", float(np.float64(value))))[0]
+        return f"0x{bits:016x}"
+    if dtype_name == "float32":
+        bits = struct.unpack(">I", struct.pack(">f", float(np.float32(value))))[0]
+        return f"0x{bits:08x}"
+    raise ValueError(f"unsupported math hex dtype: {dtype_name!r}")
+
+
+def _math_special_inputs(dtype_name: str) -> list[tuple[str, object, str]]:
+    rows = []
+    for label, spec in MATH_SPECIAL_INPUT_SPECS:
+        value = _math_special_value(dtype_name, spec)
+        rows.append((label, value, _math_scalar_hex(dtype_name, value)))
+    return rows
+
+
+def _math_meta(
+    *,
+    category: str,
+    complexity: str,
+    domain_caveats: str,
+    caveats: str,
+    libm_dependent: bool,
+    eval_class: str,
+    max_ulps: int,
+    output_form: str = "single",
+    output_names: list[str] | None = None,
+    result_dtype_rule: str = "same as input",
+) -> dict:
+    return {
+        "category": category,
+        "complexity": complexity,
+        "domain_caveats": domain_caveats,
+        "caveats": caveats,
+        "libm_dependent": libm_dependent,
+        "eval_class": eval_class,
+        "recommended_max_ulps": max_ulps,
+        "output_form": output_form,
+        "output_names": output_names or ["output"],
+        "result_dtype_rule": result_dtype_rule,
+    }
+
+
+MATH_UNARY_METADATA = {
+    "exp": _math_meta(
+        category="exponential",
+        complexity="transcendental (libm exp/expf)",
+        domain_caveats=(
+            "All real inputs. Overflows to +inf above ~709.78 (float64) / "
+            "~88.72 (float32); underflows to +0 below ~-745.13 / ~-103.97. "
+            "exp(+inf)=+inf, exp(-inf)=+0, exp(nan)=nan."
+        ),
+        caveats="Platform libm/SIMD exp/expf; special values and warning flags are contractual.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "exp2": _math_meta(
+        category="exponential",
+        complexity="transcendental (libm exp2/exp2f)",
+        domain_caveats=(
+            "All real inputs. Overflows above 1024 (float64) / 128 (float32); "
+            "underflows below -1075 / -150. exp2(+inf)=+inf, exp2(-inf)=+0."
+        ),
+        caveats="Platform libm/SIMD exp2/exp2f; base-2 result may differ across libms by a few ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "expm1": _math_meta(
+        category="exponential",
+        complexity="transcendental (libm expm1/expm1f, accurate near zero)",
+        domain_caveats=(
+            "All real inputs. expm1(-inf)=-1, expm1(+inf)=+inf, expm1(nan)=nan; "
+            "overflow/underflow thresholds match exp."
+        ),
+        caveats="Small-|x| accuracy requires libm expm1 rather than exp(x)-1.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "log": _math_meta(
+        category="logarithmic",
+        complexity="transcendental (libm log/logf)",
+        domain_caveats=(
+            "x > 0 finite. x=+0/-0 -> -inf with divide-by-zero warning; x<0 "
+            "or nan -> nan with invalid warning; log(+inf)=+inf, log(-inf)=nan."
+        ),
+        caveats="Platform libm/SIMD log/logf; invalid-domain results produce canonical NaNs.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "log2": _math_meta(
+        category="logarithmic",
+        complexity="transcendental (libm log2/log2f)",
+        domain_caveats=(
+            "x > 0 finite. x=+0/-0 -> -inf (divide-by-zero warning); x<0/nan "
+            "-> nan (invalid warning); log2(+inf)=+inf."
+        ),
+        caveats="Platform libm/SIMD log2/log2f.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "log10": _math_meta(
+        category="logarithmic",
+        complexity="transcendental (libm log10/log10f)",
+        domain_caveats=(
+            "x > 0 finite. x=+0/-0 -> -inf (divide-by-zero warning); x<0/nan "
+            "-> nan (invalid warning); log10(+inf)=+inf."
+        ),
+        caveats="Platform libm/SIMD log10/log10f.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "log1p": _math_meta(
+        category="logarithmic",
+        complexity="transcendental (libm log1p/log1pf, accurate near zero)",
+        domain_caveats=(
+            "x > -1 finite. x=-1 -> -inf (divide-by-zero warning); x<-1 or nan "
+            "-> nan (invalid warning); log1p(+inf)=+inf, log1p(-inf)=nan."
+        ),
+        caveats="Small-|x| accuracy requires libm log1p rather than log(1+x).",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "sqrt": _math_meta(
+        category="algebraic",
+        complexity="IEEE-754 square root (hardware correctly rounded)",
+        domain_caveats=(
+            "x >= 0 finite, plus +inf. x<0 (except -0) -> nan with invalid "
+            "warning; sqrt(-0)=-0; sqrt(+inf)=+inf; sqrt(nan)=nan."
+        ),
+        caveats=(
+            "IEEE-754 requires correctly rounded sqrt/sqrtf, so finite outputs "
+            "are cross-platform exact; only NaN payload/sign bits may vary."
+        ),
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "cbrt": _math_meta(
+        category="algebraic",
+        complexity="algebraic (libm cbrt/cbrtf)",
+        domain_caveats=(
+            "All real inputs; odd symmetry preserved. cbrt(-0)=-0, cbrt(+/-inf)="
+            "+/-inf, cbrt(nan)=nan."
+        ),
+        caveats="Platform libm/SIMD cbrt/cbrtf; result may differ by a few ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "sin": _math_meta(
+        category="trigonometric",
+        complexity="medium (libm sin, argument reduction near multiples of pi/2)",
+        domain_caveats=(
+            "All real inputs; +/-inf and nan -> nan (invalid warning); sin(+/-0)="
+            "+/-0. Accuracy for huge arguments depends on libm range reduction."
+        ),
+        caveats="Platform libm/SIMD sin/sinf; large-angle vectors are informative, not bit-portable.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "cos": _math_meta(
+        category="trigonometric",
+        complexity="medium (libm cos, argument reduction near multiples of pi)",
+        domain_caveats=(
+            "All real inputs; +/-inf and nan -> nan (invalid warning); cos(+/-0)="
+            "1. Huge-argument accuracy depends on libm range reduction."
+        ),
+        caveats="Platform libm/SIMD cos/cosf; large-angle vectors are informative, not bit-portable.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "tan": _math_meta(
+        category="trigonometric",
+        complexity="high (libm tan, pole/argument reduction sensitivity)",
+        domain_caveats=(
+            "All real inputs; +/-inf and nan -> nan (invalid warning); tan(+/-0)="
+            "+/-0. Near odd multiples of pi/2 results are huge and sensitive to "
+            "argument reduction; no exact pole exists for a finite rounded input."
+        ),
+        caveats="Platform libm/SIMD tan/tanf; expect larger relative drift near poles.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arcsin": _math_meta(
+        category="inverse_trigonometric",
+        complexity="medium (libm asin)",
+        domain_caveats=(
+            "Domain [-1, 1]; |x|>1 -> nan (invalid warning); arcsin(+/-1)="
+            "+/-pi/2; arcsin(+/-0)=+/-0; +/-inf -> nan."
+        ),
+        caveats="Platform libm/SIMD asin/asinf; finite results <=4 ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arccos": _math_meta(
+        category="inverse_trigonometric",
+        complexity="medium (libm acos, endpoint cancellation near 1)",
+        domain_caveats=(
+            "Domain [-1, 1]; |x|>1 -> nan (invalid warning); arccos(1)=+0, "
+            "arccos(-1)=pi; +/-inf -> nan."
+        ),
+        caveats="Platform libm/SIMD acos/acosf; near x=1 accuracy depends on libm.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arctan": _math_meta(
+        category="inverse_trigonometric",
+        complexity="medium (libm atan)",
+        domain_caveats=(
+            "All real inputs; arctan(+/-inf)=+/-pi/2; arctan(+/-0)=+/-0; "
+            "arctan(nan)=nan."
+        ),
+        caveats="Platform libm/SIMD atan/atanf.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "sinh": _math_meta(
+        category="hyperbolic",
+        complexity="medium (libm sinh; overflow for large |x|)",
+        domain_caveats=(
+            "All real inputs; overflows to +/-inf above ~710 (float64) / ~89 "
+            "(float32); sinh(+/-0)=+/-0; sinh(+/-inf)=+/-inf."
+        ),
+        caveats="Platform libm/SIMD sinh/sinhf; reduced accuracy near overflow.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "cosh": _math_meta(
+        category="hyperbolic",
+        complexity="medium (libm cosh; overflow for large |x|)",
+        domain_caveats=(
+            "All real inputs; overflows to +inf above ~710 (float64) / ~89 "
+            "(float32); cosh(+/-0)=1; cosh(+/-inf)=+inf."
+        ),
+        caveats="Platform libm/SIMD cosh/coshf; reduced accuracy near overflow.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "tanh": _math_meta(
+        category="hyperbolic",
+        complexity="medium (libm tanh; saturates to +/-1)",
+        domain_caveats=(
+            "All real inputs; tanh(+/-inf)=+/-1; tanh(+/-0)=+/-0; tanh(nan)=nan."
+        ),
+        caveats="Platform libm/SIMD tanh/tanhf.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arcsinh": _math_meta(
+        category="inverse_hyperbolic",
+        complexity="medium (libm asinh)",
+        domain_caveats=(
+            "All real inputs; arcsinh(+/-inf)=+/-inf; arcsinh(+/-0)=+/-0; "
+            "arcsinh(nan)=nan."
+        ),
+        caveats="Platform libm/SIMD asinh/asinhf; accurate for large and tiny |x|.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arccosh": _math_meta(
+        category="inverse_hyperbolic",
+        complexity="medium (libm acosh, boundary at x=1)",
+        domain_caveats=(
+            "Domain x >= 1 (or +inf); x<1 including +/-0 -> nan (invalid "
+            "warning); arccosh(1)=+0; arccosh(+inf)=+inf."
+        ),
+        caveats="Platform libm/SIMD acosh/acoshf; near x=1 sensitive to libm accuracy.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arctanh": _math_meta(
+        category="inverse_hyperbolic",
+        complexity="medium (libm atanh, poles at +/-1)",
+        domain_caveats=(
+            "Domain |x| < 1; arctanh(+/-1)=+/-inf (divide-by-zero warning); "
+            "|x|>1 or +/-inf -> nan (invalid warning); arctanh(+/-0)=+/-0."
+        ),
+        caveats="Platform libm/SIMD atanh/atanhf; accuracy degrades near +/-1.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "reciprocal": _math_meta(
+        category="arithmetic",
+        complexity="low (IEEE-754 division 1/x)",
+        domain_caveats=(
+            "x=+/-0 -> +/-inf (divide-by-zero warning); subnormal x may "
+            "overflow to +/-inf; reciprocal(+/-inf)=+/-0; sign preserved."
+        ),
+        caveats="IEEE division is correctly rounded; exact for finite normal results.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "abs": _math_meta(
+        category="bitwise_ieee",
+        complexity="low (clear sign bit / fabs)",
+        domain_caveats=(
+            "abs(-0)=+0; abs(+/-inf)=+inf; abs(nan)=nan with sign bit cleared."
+        ),
+        caveats="Bit-level sign clear; finite/inf outputs exact across IEEE platforms.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "sign": _math_meta(
+        category="selection",
+        complexity="low (comparison/selection)",
+        domain_caveats=(
+            "sign(x) is -1, +0, or +1 for finite nonzero/zero; sign(+/-0)=+0 "
+            "(NumPy 2.5.5 returns positive zero for -0.0); sign(+/-inf)=+/-1; "
+            "sign(nan)=nan."
+        ),
+        caveats="Exact value contract for canonical NaN; NaN sign/payload not preserved.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "floor": _math_meta(
+        category="rounding",
+        complexity="low (IEEE floor)",
+        domain_caveats=(
+            "All finite/infinite inputs; floor(-0)=-0; floor(+/-inf)=+/-inf; "
+            "floor(nan)=nan; integer-valued inputs unchanged."
+        ),
+        caveats="Exact rounding operation, no libm transcendental dependence.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "ceil": _math_meta(
+        category="rounding",
+        complexity="low (IEEE ceil)",
+        domain_caveats=(
+            "All finite/infinite inputs; ceil(-0)=-0; ceil(+/-inf)=+/-inf; "
+            "ceil(nan)=nan."
+        ),
+        caveats="Exact rounding operation, no libm transcendental dependence.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "trunc": _math_meta(
+        category="rounding",
+        complexity="low (truncate toward zero)",
+        domain_caveats=(
+            "All finite/infinite inputs; trunc(-0)=-0; trunc(+/-inf)=+/-inf; "
+            "trunc(nan)=nan."
+        ),
+        caveats="Exact rounding operation, no libm transcendental dependence.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "rint": _math_meta(
+        category="rounding",
+        complexity="low (round to nearest, ties to even)",
+        domain_caveats=(
+            "All finite/infinite inputs under round-to-nearest-even; rint(-0)="
+            "-0; rint(+/-inf)=+/-inf; rint(nan)=nan; ties like 0.5->0, 1.5->2, "
+            "2.5->2."
+        ),
+        caveats="Requires default IEEE round-to-nearest-even mode; exact on pinned platforms.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "deg2rad": _math_meta(
+        category="conversion",
+        complexity="low (constant multiply by pi/180)",
+        domain_caveats=(
+            "All real inputs; +/-inf and nan propagate; overflow only near max "
+            "finite input."
+        ),
+        caveats=(
+            "NumPy computes x*(pi/180) with a compiled constant; exact on the "
+            "pinned platform, allow <=1 ULP if constant rounding differs."
+        ),
+        libm_dependent=False,
+        eval_class="near-exact",
+        max_ulps=1,
+    ),
+    "rad2deg": _math_meta(
+        category="conversion",
+        complexity="low (constant multiply by 180/pi)",
+        domain_caveats=(
+            "All real inputs; +/-inf and nan propagate; overflow only near max "
+            "finite input."
+        ),
+        caveats=(
+            "NumPy computes x*(180/pi) with a compiled constant; exact on the "
+            "pinned platform, allow <=1 ULP if constant rounding differs."
+        ),
+        libm_dependent=False,
+        eval_class="near-exact",
+        max_ulps=1,
+    ),
+    "square": _math_meta(
+        category="arithmetic",
+        complexity="low (IEEE multiply x*x)",
+        domain_caveats=(
+            "Overflows to +inf for large |x|; square(+/-0)=+0; square(+/-inf)="
+            "+inf; square(nan)=nan."
+        ),
+        caveats="Single IEEE multiplication, correctly rounded and cross-platform exact.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+}
+
+MATH_BINARY_METADATA = {
+    "power": _math_meta(
+        category="power",
+        complexity="high (libm pow, many special-case branches)",
+        domain_caveats=(
+            "General pow overloads: negative base with non-integer exponent -> "
+            "nan (invalid warning); 0**negative -> +inf (divide-by-zero "
+            "warning); 0**0=1; +/-inf/nan follow NumPy special-case table; "
+            "overflow/underflow possible."
+        ),
+        caveats="Platform libm/SIMD pow/powf; special-case values/signs are contractual, finite results <=4 ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "float_power": _math_meta(
+        category="power",
+        complexity="high (float_power; always float64 in NumPy 2.5.5)",
+        domain_caveats=(
+            "Same special-case rules as power; inputs are converted to float64 "
+            "before evaluation. NumPy 2.5.5 returns float64 even for float32 "
+            "inputs."
+        ),
+        caveats=(
+            "Platform libm pow; float32 input dtype is recorded as the input "
+            "dtype while output_dtype is float64 (upcast is part of the "
+            "contract). Results <=4 ULP."
+        ),
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+        result_dtype_rule="always float64 (NumPy float_power upcasts float32 inputs)",
+    ),
+    "hypot": _math_meta(
+        category="algebraic",
+        complexity="medium (libm hypot, overflow-safe scaling)",
+        domain_caveats=(
+            "Avoids intermediate overflow/underflow; hypot(+/-inf, y)=+inf even "
+            "when y is nan; both +/-0 -> +0; nan otherwise propagates."
+        ),
+        caveats="Platform libm hypot/hypotf; finite outputs <=4 ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "arctan2": _math_meta(
+        category="inverse_trigonometric",
+        complexity="high (libm atan2 branch cuts and signed-zero quadrant rules)",
+        domain_caveats=(
+            "All finite/infinite pairs; any nan operand -> nan; signed "
+            "zeros determine +/-0 vs +/-pi and +/-pi/2 on the branch cuts; "
+            "(+/-inf,+/-inf) -> +/-pi/4 or +/-3pi/4 per sign rules."
+        ),
+        caveats="Platform libm/SIMD atan2; branch-cut special values are exact contracts.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "maximum": _math_meta(
+        category="selection",
+        complexity="low (comparison-based NaN-propagating maximum)",
+        domain_caveats=(
+            "NaN in either operand propagates (canonical NaN output); signed "
+            "zeros compare equal and NumPy returns the second operand on ties "
+            "(e.g. maximum(-0,+0)=+0, maximum(+0,-0)=+0 in 2.5.5); +/-inf "
+            "compare normally."
+        ),
+        caveats="Exact value/sign contract on the pinned build; NaN payload/sign not portable.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "minimum": _math_meta(
+        category="selection",
+        complexity="low (comparison-based NaN-propagating minimum)",
+        domain_caveats=(
+            "NaN in either operand propagates; signed-zero ties follow NumPy "
+            "selection order; +/-inf compare normally."
+        ),
+        caveats="Exact value/sign contract on the pinned build; NaN payload/sign not portable.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "fmax": _math_meta(
+        category="selection",
+        complexity="low (NaN-ignoring maximum)",
+        domain_caveats=(
+            "fmax(nan, x)=x and fmax(x, nan)=x for non-NaN x; both NaN -> nan; "
+            "signed-zero tie selection follows NumPy 2.5.5; +/-inf compare normally."
+        ),
+        caveats="Exact value/sign contract; NaN payload/sign not portable.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "fmin": _math_meta(
+        category="selection",
+        complexity="low (NaN-ignoring minimum)",
+        domain_caveats=(
+            "fmin(nan, x)=x and fmin(x, nan)=x for non-NaN x; both NaN -> nan; "
+            "signed-zero tie selection follows NumPy 2.5.5."
+        ),
+        caveats="Exact value/sign contract; NaN payload/sign not portable.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "copysign": _math_meta(
+        category="bitwise_ieee",
+        complexity="low (bit-level sign transfer)",
+        domain_caveats=(
+            "Result magnitude is |a| and sign comes from b, including signed "
+            "zeros and NaNs: copysign(nan, -1) has negative sign bit; "
+            "copysign(1, -0)=-1."
+        ),
+        caveats="Bit-level sign copy for canonical values; exact across IEEE platforms.",
+        libm_dependent=False,
+        eval_class="exact",
+        max_ulps=0,
+    ),
+    "remainder": _math_meta(
+        category="modular",
+        complexity="medium (fmod plus floor adjustment; libm-dependent)",
+        domain_caveats=(
+            "Result has sign of divisor; divisor +/-0 -> nan (NumPy 2.5.5 emits "
+            "no RuntimeWarning for this scalar case); infinite/nan operand "
+            "pairs follow NumPy's special-case table; signed zero of the result "
+            "is captured in hex and overflow/underflow warnings are recorded."
+        ),
+        caveats=(
+            "Uses libm fmod/floor_adjust; likely 0 ULP on IEEE fmod but allow "
+            "<=4 ULP across libm implementations. NumPy mod is the same ufunc "
+            "object as remainder."
+        ),
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "mod": _math_meta(
+        category="modular",
+        complexity="medium (alias of np.remainder ufunc)",
+        domain_caveats=(
+            "np.mod is np.remainder (same ufunc object in NumPy 2.5.5); sign of "
+            "divisor, divisor-zero nan rules, and signed-zero results match remainder."
+        ),
+        caveats="Replayed via np.mod; warning messages may say 'remainder' because NumPy aliases the ufunc.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "divmod": _math_meta(
+        category="modular",
+        complexity="medium (two-output floor quotient + remainder ufunc)",
+        domain_caveats=(
+            "Returns (quotient, remainder) with quotient=floor(a/b) and "
+            "remainder=a-quotient*b (sign of divisor); divisor +/-0 -> quotient "
+            "+/-inf and remainder nan (NumPy records divide-by-zero warning; "
+            "exact per-case warning list is stored); special inf/nan rules "
+            "captured in vectors."
+        ),
+        caveats=(
+            "Two outputs serialized as output_hex=[quotient_hex, remainder_hex] "
+            "with output_names=[quotient, remainder]; tolerance <=4 ULP and exact "
+            "special-case contracts."
+        ),
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+        output_form="pair",
+        output_names=["quotient", "remainder"],
+    ),
+    "logaddexp": _math_meta(
+        category="log-sum-exp",
+        complexity="medium (stable log(exp(a)+exp(b)) via log1p/exp)",
+        domain_caveats=(
+            "Stable across finite ranges (logaddexp(x,x)=x+ln2, no overflow for "
+            "normal finite x); logaddexp(-inf,-inf)=-inf; +inf dominates; nan "
+            "propagates unless paired with +inf per NumPy rule table."
+        ),
+        caveats="Platform libm exp/log1p and branch ordering; <=4 ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+    "logaddexp2": _math_meta(
+        category="log-sum-exp",
+        complexity="medium (stable base-2 log(2**a+2**b) via log1p/log2)",
+        domain_caveats=(
+            "Stable base-2 variant; logaddexp2(-inf,-inf)=-inf; +inf dominates; "
+            "nan propagates per rule table; finite large inputs avoid overflow."
+        ),
+        caveats="Platform libm exp2/log1p/log2 and branch ordering; <=4 ULP.",
+        libm_dependent=True,
+        eval_class="ulp",
+        max_ulps=4,
+    ),
+}
+
+
+MATH_UNARY_GRID_SPECS = {
+    "exp": [("linear", -10.0, 10.0, 12), ("linear", -700.0, 700.0, 8)],
+    "exp2": [("linear", -10.0, 10.0, 12), ("linear", -1000.0, 1000.0, 8)],
+    "expm1": [("linear", -10.0, 10.0, 12), ("linear", -700.0, 700.0, 8)],
+    "log": [("log", "tiny", "max", 8), ("linear", 0.001, 10.0, 8)],
+    "log2": [("log", "tiny", "max", 8), ("linear", 0.001, 10.0, 8)],
+    "log10": [("log", "tiny", "max", 8), ("linear", 0.001, 10.0, 8)],
+    "log1p": [("linear", -0.999999, 100.0, 12), ("log", 1e-12, 1e8, 6)],
+    "sqrt": [("log", "tiny", "max", 8), ("linear", 0.0, 100.0, 8)],
+    "cbrt": [("linear", -100.0, 100.0, 10), ("log_signed", "tiny", "max", 8)],
+    "sin": [("linear", -math.pi, math.pi, 12), ("linear", -100.0, 100.0, 8)],
+    "cos": [("linear", -math.pi, math.pi, 12), ("linear", -100.0, 100.0, 8)],
+    "tan": [("linear", -math.pi, math.pi, 12), ("linear", -100.0, 100.0, 8)],
+    "arcsin": [("linear", -1.0, 1.0, 12)],
+    "arccos": [("linear", -1.0, 1.0, 12)],
+    "arctan": [("linear", -10.0, 10.0, 12), ("log_signed", 1e-8, 1e8, 6)],
+    "sinh": [("linear", -10.0, 10.0, 12), ("linear", -100.0, 100.0, 6)],
+    "cosh": [("linear", -10.0, 10.0, 12), ("linear", -100.0, 100.0, 6)],
+    "tanh": [("linear", -10.0, 10.0, 12), ("linear", -100.0, 100.0, 6)],
+    "arcsinh": [("linear", -10.0, 10.0, 12), ("log_signed", "tiny", "max", 6)],
+    "arccosh": [("linear", 1.0, 100.0, 10), ("log", 1.0, "max", 8)],
+    "arctanh": [("linear", -1.0, 1.0, 12)],
+    "reciprocal": [("linear", -10.0, 10.0, 12), ("log_signed", "tiny", "max", 8)],
+    "abs": [("linear", -100.0, 100.0, 12), ("linear", -2.5, 2.5, 8)],
+    "sign": [("linear", -100.0, 100.0, 12), ("linear", -1.0, 1.0, 8)],
+    "floor": [("linear", -100.0, 100.0, 12), ("linear", -2.5, 2.5, 8)],
+    "ceil": [("linear", -100.0, 100.0, 12), ("linear", -2.5, 2.5, 8)],
+    "trunc": [("linear", -100.0, 100.0, 12), ("linear", -2.5, 2.5, 8)],
+    "rint": [("linear", -100.0, 100.0, 12), ("linear", -2.5, 2.5, 8)],
+    "deg2rad": [("linear", -360.0, 360.0, 12), ("linear", -10.0, 10.0, 8)],
+    "rad2deg": [("linear", -360.0, 360.0, 12), ("linear", -10.0, 10.0, 8)],
+    "square": [("linear", -100.0, 100.0, 12), ("linear", -1e8, 1e8, 8)],
+}
+
+MATH_UNARY_EXPLICIT_VALUES = {
+    "exp": [709.0, 710.0, -745.0, -746.0, math.log(2.0), 0.6931471805599453],
+    "exp2": [1024.0, 1023.0, -1074.0, -1075.0, 128.0, -150.0],
+    "expm1": [709.0, 710.0, -745.0, -746.0, 1e-8, -1e-8],
+    "log": [1e-30, 1e-10, 1e-4, 0.5, 2.0, 10.0, 1e10, 1e30],
+    "log2": [1e-30, 1e-10, 1e-4, 0.5, 2.0, 10.0, 1e10, 1e30],
+    "log10": [1e-30, 1e-10, 1e-4, 0.5, 2.0, 10.0, 1e10, 1e30],
+    "log1p": [-0.999999999, -0.5, -0.1, -1e-8, 1e-8, 0.1, 0.5, 1.0, 10.0, 1e8],
+    "sqrt": [1e-30, 1e-16, 0.25, 0.5, 2.0, 4.0, 1e16, 1e30],
+    "cbrt": [-1e30, -1.0, -0.5, 0.5, 1.0, 1e30],
+    "sin": [math.pi / 2, math.pi / 4, math.pi / 6, 3 * math.pi / 2, 2 * math.pi, -math.pi / 2, 1e7, -1e7, 1e15],
+    "cos": [math.pi / 2, math.pi / 4, math.pi / 6, 3 * math.pi / 2, 2 * math.pi, -math.pi / 2, 1e7, -1e7, 1e15],
+    "tan": [math.pi / 2, math.pi / 4, math.pi / 6, 3 * math.pi / 2, 2 * math.pi, -math.pi / 2, 1e7, -1e7, 1e15],
+    "arcsin": [-0.999999, -0.75, -0.25, 0.25, 0.75, 0.999999],
+    "arccos": [-0.999999, -0.75, -0.25, 0.25, 0.75, 0.999999],
+    "arctan": [-1e30, -10.0, -1.0, 1.0, 10.0, 1e30],
+    "sinh": [-710.0, -100.0, -20.0, 20.0, 100.0, 710.0],
+    "cosh": [-710.0, -100.0, -20.0, 20.0, 100.0, 710.0],
+    "tanh": [-20.0, -10.0, -1.0, 1.0, 10.0, 20.0],
+    "arcsinh": [-1e30, -10.0, 10.0, 1e30],
+    "arccosh": [1.0, 1.0000001, 1.0001, 2.0, 10.0, 1e6, 1e30],
+    "arctanh": [-0.999999, -0.9, -0.75, -0.5, 0.5, 0.75, 0.9, 0.999999],
+    "reciprocal": [-1e30, -1e-30, 1e-30, 1e30],
+    "abs": [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5],
+    "sign": [-2.5, -0.5, 0.5, 2.5],
+    "floor": [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5],
+    "ceil": [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5],
+    "trunc": [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5],
+    "rint": [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 4503599627370497.0, -4503599627370497.0],
+    "deg2rad": [-180.0, -90.0, -45.0, 30.0, 45.0, 90.0, 180.0, 1e8],
+    "rad2deg": [-180.0, -90.0, -45.0, 30.0, 45.0, 90.0, 180.0, 1e8],
+    "square": [-1e19, -1e8, -1.0, 1.0, 1e8, 1e19],
+}
+
+MATH_BINARY_GRID_SPECS = {
+    "power": [
+        ("pair", ("linear", -10.0, 10.0), ("linear", -5.0, 5.0), 16),
+        ("pair", ("log", 1e-8, 1e8), ("linear", -10.0, 10.0), 12),
+    ],
+    "float_power": [
+        ("pair", ("linear", -10.0, 10.0), ("linear", -5.0, 5.0), 16),
+        ("pair", ("log", 1e-8, 1e8), ("linear", -10.0, 10.0), 12),
+    ],
+    "hypot": [
+        ("pair", ("linear", -100.0, 100.0), ("linear", -100.0, 100.0), 12),
+        ("pair", ("log_signed", "tiny", "sqrtmax"), ("log_signed", "tiny", "sqrtmax"), 8),
+    ],
+    "arctan2": [
+        ("pair", ("linear", -10.0, 10.0), ("linear", -10.0, 10.0), 16),
+        ("pair", ("log_signed", 1e-8, 1e8), ("log_signed", 1e-8, 1e8), 8),
+    ],
+    "maximum": [
+        ("pair", ("linear", -100.0, 100.0), ("linear", -100.0, 100.0), 16),
+    ],
+    "minimum": [
+        ("pair", ("linear", -100.0, 100.0), ("linear", -100.0, 100.0), 16),
+    ],
+    "fmax": [
+        ("pair", ("linear", -100.0, 100.0), ("linear", -100.0, 100.0), 16),
+    ],
+    "fmin": [
+        ("pair", ("linear", -100.0, 100.0), ("linear", -100.0, 100.0), 16),
+    ],
+    "copysign": [
+        ("pair", ("linear", -100.0, 100.0), ("linear", -100.0, 100.0), 16),
+        ("pair", ("log_signed", "tiny", "max"), ("log_signed", "tiny", "max"), 6),
+    ],
+    "remainder": [
+        ("pair", ("linear", -10.0, 10.0), ("linear", -10.0, 10.0), 16),
+        ("pair", ("linear", 0.001, 100.0), ("linear", 0.001, 100.0), 8),
+    ],
+    "mod": [
+        ("pair", ("linear", -10.0, 10.0), ("linear", -10.0, 10.0), 16),
+        ("pair", ("linear", 0.001, 100.0), ("linear", 0.001, 100.0), 8),
+    ],
+    "divmod": [
+        ("pair", ("linear", -10.0, 10.0), ("linear", -10.0, 10.0), 16),
+        ("pair", ("linear", 0.001, 100.0), ("linear", 0.001, 100.0), 8),
+    ],
+    "logaddexp": [
+        ("pair", ("linear", -50.0, 50.0), ("linear", -50.0, 50.0), 12),
+        ("pair", ("linear", -700.0, 700.0), ("linear", -700.0, 700.0), 8),
+    ],
+    "logaddexp2": [
+        ("pair", ("linear", -50.0, 50.0), ("linear", -50.0, 50.0), 12),
+        ("pair", ("linear", -700.0, 700.0), ("linear", -700.0, 700.0), 8),
+    ],
+}
+
+MATH_BINARY_EXPLICIT_PAIRS = {
+    "power": [
+        (2.0, 10.0),
+        (2.0, -1.0),
+        (-2.0, 3.0),
+        (-2.0, 0.5),
+        (-1.0, 0.5),
+        (0.0, -1.0),
+        (0.0, 0.0),
+        (1.0, 1e8),
+        (1e8, 2.0),
+        (2.0, 1024.0),
+        (-0.0, 3.0),
+        (-0.0, -2.0),
+    ],
+    "float_power": [
+        (2.0, 10.0),
+        (2.0, -1.0),
+        (-2.0, 3.0),
+        (-2.0, 0.5),
+        (-1.0, 0.5),
+        (0.0, -1.0),
+        (0.0, 0.0),
+        (1.0, 1e8),
+        (1e8, 2.0),
+        (2.0, 1024.0),
+        (-0.0, 3.0),
+        (-0.0, -2.0),
+    ],
+    "hypot": [(3.0, 4.0), (-3.0, 4.0), (1e30, 1e30), (1e-30, 1e-30)],
+    "arctan2": [
+        (1.0, 1.0),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (-0.0, 1.0),
+        (1.0, -0.0),
+        (0.0, -1.0),
+        (-1.0, 0.0),
+        (-0.0, -1.0),
+        (-1.0, -0.0),
+    ],
+    "maximum": [(-0.0, 0.0), (0.0, -0.0), (1.0, 1.0), (-1.0, -1.0)],
+    "minimum": [(-0.0, 0.0), (0.0, -0.0), (1.0, 1.0), (-1.0, -1.0)],
+    "fmax": [(-0.0, 0.0), (0.0, -0.0), (1.0, 1.0), (-1.0, -1.0)],
+    "fmin": [(-0.0, 0.0), (0.0, -0.0), (1.0, 1.0), (-1.0, -1.0)],
+    "copysign": [(-0.0, 1.0), (0.0, -1.0), (-1.0, 0.0), (1.0, -0.0), (2.0, -0.0)],
+    "remainder": [
+        (5.0, 3.0),
+        (-5.0, 3.0),
+        (5.0, -3.0),
+        (-5.0, -3.0),
+        (1.0, 0.3),
+        (-1.0, 0.3),
+        (0.0, 5.0),
+        (-0.0, 5.0),
+        (2.5, 0.5),
+        (1e8, 3.0),
+    ],
+    "mod": [
+        (5.0, 3.0),
+        (-5.0, 3.0),
+        (5.0, -3.0),
+        (-5.0, -3.0),
+        (1.0, 0.3),
+        (-1.0, 0.3),
+        (0.0, 5.0),
+        (-0.0, 5.0),
+        (2.5, 0.5),
+        (1e8, 3.0),
+    ],
+    "divmod": [
+        (5.0, 3.0),
+        (-5.0, 3.0),
+        (5.0, -3.0),
+        (-5.0, -3.0),
+        (1.0, 0.3),
+        (-1.0, 0.3),
+        (0.0, 5.0),
+        (-0.0, 5.0),
+        (2.5, 0.5),
+        (1e8, 3.0),
+    ],
+    "logaddexp": [
+        (1000.0, 1000.0),
+        (-1000.0, -1000.0),
+        (1000.0, -1000.0),
+        (0.0, 0.0),
+        (-0.0, -0.0),
+    ],
+    "logaddexp2": [
+        (1000.0, 1000.0),
+        (-1000.0, -1000.0),
+        (1000.0, -1000.0),
+        (0.0, 0.0),
+        (-0.0, -0.0),
+    ],
+}
+
+MATH_BINARY_CURATED_SPECIAL_PAIRS = [
+    ("pos_zero", "pos_zero"),
+    ("pos_zero", "neg_zero"),
+    ("neg_zero", "pos_zero"),
+    ("neg_zero", "neg_zero"),
+    ("one", "pos_zero"),
+    ("one", "neg_zero"),
+    ("neg_one", "pos_zero"),
+    ("nan", "one"),
+    ("one", "nan"),
+    ("nan", "nan"),
+    ("nan", "pos_inf"),
+    ("pos_inf", "one"),
+    ("neg_inf", "one"),
+    ("pos_inf", "pos_inf"),
+    ("neg_inf", "neg_inf"),
+    ("pos_inf", "neg_inf"),
+    ("subnormal", "two"),
+    ("two", "subnormal"),
+    ("subnormal", "neg_half"),
+    ("one", "ten"),
+    ("ten", "one"),
+    ("neg_one", "half"),
+    ("half", "neg_one"),
+    ("large_1e8", "large_1e8"),
+    ("tiny_1e-8", "tiny_1e-8"),
+    ("pi", "e"),
+    ("e", "pi"),
+]
+
+
+def _math_resolve_bound(dtype, bound):
+    if isinstance(bound, str):
+        fi = np.finfo(dtype)
+        if bound == "tiny":
+            return float(fi.tiny)
+        if bound == "max":
+            return float(fi.max) * 0.5
+        if bound == "sqrtmax":
+            return math.sqrt(float(fi.max)) * 0.5
+        raise ValueError(f"unknown math grid bound token: {bound!r}")
+    return float(bound)
+
+
+def _math_seed(label: str) -> int:
+    return int.from_bytes(
+        hashlib.sha256(label.encode("ascii")).digest()[:8], "little"
+    )
+
+
+def _math_sample_spec(rng, dtype, mode: str, lo_b, hi_b, count: int) -> list[float]:
+    lo = _math_resolve_bound(dtype, lo_b)
+    hi = _math_resolve_bound(dtype, hi_b)
+    if lo > hi:
+        raise ValueError(f"math grid bound order invalid: {lo} > {hi}")
+    if mode == "linear":
+        return [float(x) for x in rng.uniform(lo, hi, size=count)]
+    if mode == "log":
+        llo = math.log(lo)
+        lhi = math.log(hi)
+        out = []
+        for e in rng.uniform(llo, lhi, size=count):
+            mag = math.exp(float(e))
+            out.append(min(max(mag, lo), hi))
+        return out
+    if mode == "log_signed":
+        llo = math.log(lo)
+        lhi = math.log(hi)
+        mags = []
+        for e in rng.uniform(llo, lhi, size=count):
+            mag = math.exp(float(e))
+            mags.append(min(max(mag, lo), hi))
+        signs = rng.integers(0, 2, size=count)
+        return [(-m if int(s) == 0 else m) for m, s in zip(mags, signs)]
+    raise ValueError(f"unknown math grid mode: {mode!r}")
+
+
+def _math_capture_call(func, args):
+    with np.errstate(all="warn"), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = func(*args)
+    warning_list = [
+        f"{w.category.__name__}: {w.message}" for w in caught
+    ]
+    return result, warning_list
+
+
+def _math_unary_cases(name: str) -> dict[str, list[dict]]:
+    fn = getattr(np, name)
+    by_dtype = {}
+    for dtype_name in ("float64", "float32"):
+        dt = _math_dtype(dtype_name)
+        cases = []
+        seen = set()
+
+        def add_case(x, input_kind, label):
+            x = dt(x)
+            h = _math_scalar_hex(dtype_name, x)
+            if h in seen:
+                return
+            seen.add(h)
+            result, warns = _math_capture_call(fn, (x,))
+            out_dtype = _math_dtype_name(result.dtype)
+            cases.append(
+                {
+                    "function": name,
+                    "kind": "unary",
+                    "dtype": dtype_name,
+                    "output_dtype": out_dtype,
+                    "input_kind": input_kind,
+                    "input_label": label,
+                    "input_hex": h,
+                    "output_hex": _math_scalar_hex(out_dtype, result),
+                    "warnings": warns,
+                }
+            )
+
+        for label, value, _in_hex in _math_special_inputs(dtype_name):
+            add_case(value, "special", label)
+        for idx, value in enumerate(MATH_UNARY_EXPLICIT_VALUES[name]):
+            add_case(value, "edge", f"edge_{idx}")
+        rng = np.random.default_rng(_math_seed(f"unary:{name}:{dtype_name}"))
+        for idx, value in enumerate(
+            _math_grid_values(name, dtype_name, dt, rng)
+        ):
+            add_case(value, "grid", f"grid_{idx}")
+        by_dtype[dtype_name] = cases
+    return by_dtype
+
+
+def _math_grid_values(name: str, dtype_name: str, dtype, rng) -> list[float]:
+    values = []
+    for mode, lo, hi, count in MATH_UNARY_GRID_SPECS[name]:
+        values.extend(_math_sample_spec(rng, dtype, mode, lo, hi, count))
+    return values
+
+
+def _math_binary_cases(name: str) -> dict[str, list[dict]]:
+    fn = getattr(np, name)
+    by_dtype = {}
+    for dtype_name in ("float64", "float32"):
+        dt = _math_dtype(dtype_name)
+        cases = []
+        seen = set()
+        special_rows = _math_special_inputs(dtype_name)
+        special_values = {label: value for label, value, _h in special_rows}
+        two_value = _math_special_value(dtype_name, 2.0)
+
+        def add_case(a, b, input_kind, label):
+            x = dt(a)
+            y = dt(b)
+            ha = _math_scalar_hex(dtype_name, x)
+            hb = _math_scalar_hex(dtype_name, y)
+            pair = (ha, hb)
+            if pair in seen:
+                return
+            seen.add(pair)
+            result, warns = _math_capture_call(fn, (x, y))
+            if name == "divmod":
+                assert isinstance(result, tuple) and len(result) == 2
+                out_dtype = _math_dtype_name(result[0].dtype)
+                assert _math_dtype_name(result[1].dtype) == out_dtype
+                output_hex = [
+                    _math_scalar_hex(out_dtype, result[0]),
+                    _math_scalar_hex(out_dtype, result[1]),
+                ]
+            else:
+                out_dtype = _math_dtype_name(result.dtype)
+                output_hex = _math_scalar_hex(out_dtype, result)
+            cases.append(
+                {
+                    "function": name,
+                    "kind": "binary",
+                    "dtype": dtype_name,
+                    "output_dtype": out_dtype,
+                    "input_kind": input_kind,
+                    "input_label": label,
+                    "input_a_hex": ha,
+                    "input_b_hex": hb,
+                    "output_hex": output_hex,
+                    "warnings": warns,
+                }
+            )
+
+        for label, value, _h in special_rows:
+            add_case(value, two_value, "special", f"{label},two")
+            add_case(two_value, value, "special", f"two,{label}")
+        for left_label, right_label in MATH_BINARY_CURATED_SPECIAL_PAIRS:
+            if left_label not in special_values or right_label not in special_values:
+                raise KeyError((name, left_label, right_label))
+            add_case(
+                special_values[left_label],
+                special_values[right_label],
+                "special",
+                f"{left_label},{right_label}",
+            )
+        for idx, (a, b) in enumerate(MATH_BINARY_EXPLICIT_PAIRS[name]):
+            add_case(a, b, "edge", f"edge_{idx}")
+        rng = np.random.default_rng(_math_seed(f"binary:{name}:{dtype_name}"))
+        grid_pairs = []
+        for _mode, a_spec, b_spec, count in MATH_BINARY_GRID_SPECS[name]:
+            avals = _math_sample_spec(
+                rng, dt, a_spec[0], a_spec[1], a_spec[2], count
+            )
+            bvals = _math_sample_spec(
+                rng, dt, b_spec[0], b_spec[1], b_spec[2], count
+            )
+            grid_pairs.extend(zip(avals, bvals))
+        for idx, (a, b) in enumerate(grid_pairs):
+            add_case(a, b, "grid", f"grid_{idx}")
+        by_dtype[dtype_name] = cases
+    return by_dtype
+
+
+def _math_special_availability() -> dict:
+    probes = {}
+    for name in MATH_SPECIAL_PROBES:
+        obj = getattr(np, name, None)
+        probes[name] = {
+            "present": obj is not None,
+            "python_type": type(obj).__name__ if obj is not None else None,
+        }
+    available = [
+        name for name in MATH_SPECIAL_FUNCTION_NAMES if probes[name]["present"]
+    ]
+    special_module_present = probes["special"]["present"]
+    euler_gamma_hex = (
+        _math_scalar_hex("float64", np.euler_gamma)
+        if hasattr(np, "euler_gamma")
+        else None
+    )
+    if available or special_module_present:
+        note = (
+            "Public special functions were detected in this NumPy build; "
+            "extend generate_vectors.py to add dedicated vector sections."
+        )
+    else:
+        note = (
+            "NumPy 2.5.5 core exposes no public np.erf, np.erfc, np.gamma, "
+            "np.lgamma ufuncs and no np.special module; scipy is not part of "
+            "the pinned oracle environment. np.euler_gamma is the only related "
+            "public constant. Special-function vectors are therefore absent "
+            "from this file (0 cases) rather than approximated."
+        )
+    return {
+        "status": "present" if (available or special_module_present) else "unavailable_in_numpy_2_5_5",
+        "checked_functions": list(MATH_SPECIAL_FUNCTION_NAMES),
+        "available_functions": available,
+        "probes": probes,
+        "euler_gamma_hex": euler_gamma_hex,
+        "note": note,
+    }
+
+
+def gen_math_functions_vectors() -> dict:
+    special_inputs = {}
+    for dtype_name in ("float64", "float32"):
+        special_inputs[dtype_name] = [
+            {"label": label, "input_hex": h}
+            for label, _value, h in _math_special_inputs(dtype_name)
+        ]
+
+    unary = {}
+    total_warning_cases = 0
+    total_cases = 0
+    dtype_cases = {"float64": 0, "float32": 0}
+    for name in MATH_UNARY_FUNCTIONS:
+        meta = MATH_UNARY_METADATA[name]
+        by_dtype = _math_unary_cases(name)
+        cases = by_dtype["float64"] + by_dtype["float32"]
+        warning_cases = sum(1 for c in cases if c["warnings"])
+        total_warning_cases += warning_cases
+        total_cases += len(cases)
+        for dtype_name in ("float64", "float32"):
+            dtype_cases[dtype_name] += len(by_dtype[dtype_name])
+        unary[name] = {
+            "metadata": meta,
+            "cases": cases,
+        }
+
+    binary = {}
+    for name in MATH_BINARY_FUNCTIONS:
+        meta = MATH_BINARY_METADATA[name]
+        by_dtype = _math_binary_cases(name)
+        cases = by_dtype["float64"] + by_dtype["float32"]
+        warning_cases = sum(1 for c in cases if c["warnings"])
+        total_warning_cases += warning_cases
+        total_cases += len(cases)
+        for dtype_name in ("float64", "float32"):
+            dtype_cases[dtype_name] += len(by_dtype[dtype_name])
+        binary[name] = {
+            "metadata": meta,
+            "cases": cases,
+        }
+
+    special = _math_special_availability()
+    coverage = {
+        "unary_functions": len(MATH_UNARY_FUNCTIONS),
+        "binary_functions": len(MATH_BINARY_FUNCTIONS),
+        "unary_cases": sum(len(v["cases"]) for v in unary.values()),
+        "binary_cases": sum(len(v["cases"]) for v in binary.values()),
+        "total_cases": total_cases,
+        "float64_cases": dtype_cases["float64"],
+        "float32_cases": dtype_cases["float32"],
+        "warning_cases": total_warning_cases,
+        "special_function_cases": 0,
+        "special_function_available": special["status"] == "present",
+    }
+    return {
+        "schema_version": 1,
+        "numpy_version": np.__version__,
+        "description": (
+            "Deterministic NumPy 2.5.5 oracle vectors for unary/binary "
+            "elementary math ufuncs on float32/float64, with special-value "
+            "inputs, domain-appropriate seeded grids, exact IEEE hex "
+            "input/output bits, and captured RuntimeWarning presence/messages."
+        ),
+        "encoding": {
+            "input_hex": (
+                "Fixed-width IEEE-754 bit pattern, big-endian hex digits: "
+                "16 nibbles for float64, 8 nibbles for float32."
+            ),
+            "output_hex": (
+                "Fixed-width IEEE-754 bit pattern in output_dtype; a two-element "
+                "list [quotient_hex, remainder_hex] for divmod."
+            ),
+            "warnings": (
+                "List of '<WarningCategory>: <message>' strings captured while "
+                "calling the scalar ufunc with np.errstate(all='warn') and "
+                "warnings.simplefilter('always'). Empty list means no warning."
+            ),
+        },
+        "tolerance_policy": MATH_TOLERANCE_POLICY,
+        "special_inputs": special_inputs,
+        "special_functions": special,
+        "unary": unary,
+        "binary": binary,
+        "coverage": coverage,
+    }
+
+
+def render_math_functions_summary(obj: dict) -> str:
+    cov = obj["coverage"]
+    special = obj["special_functions"]
+    lines = [
+        "# Elementary / special math function oracle vectors",
+        "",
+        "Generated by `generate_vectors.py` against NumPy "
+        f"{obj['numpy_version']}. Source data: `vectors/math_functions.json` "
+        "(schema version 1).",
+        "",
+        "## Coverage",
+        "",
+        f"- Unary functions: {cov['unary_functions']} "
+        f"({cov['unary_cases']} cases across float64/float32).",
+        f"- Binary functions: {cov['binary_functions']} "
+        f"({cov['binary_cases']} cases across float64/float32).",
+        f"- Total cases: {cov['total_cases']} "
+        f"(float64: {cov['float64_cases']}, float32: {cov['float32_cases']}).",
+        f"- Cases with captured warnings: {cov['warning_cases']}.",
+        f"- Special-function cases: {cov['special_function_cases']} "
+        f"(available: {cov['special_function_available']}).",
+        "",
+        "Each unary/binary function record stores per-function classification "
+        "(category, complexity, domain caveats, libm dependence, eval class, "
+        "recommended ULP bound) plus per-case records with `function`, `kind`, "
+        "input `dtype`, `output_dtype`, `input_kind` "
+        "(`special`/`edge`/`grid`), label, exact input/output IEEE bit hex, "
+        "and captured `warnings`.",
+        "",
+        "Input hex uses fixed-width big-endian IEEE-754 bits: 16 hex digits "
+        "(`0x...`) for float64 and 8 for float32. `output_hex` uses the case's "
+        "`output_dtype`; it is a two-element `[quotient_hex, remainder_hex]` "
+        "list for `divmod`. float32 cases are computed by calling the NumPy "
+        "ufunc on `np.float32` operands (NumPy `float_power` upcasts float32 "
+        "inputs and returns float64, recorded as `output_dtype: float64`).",
+        "",
+        "## Inputs",
+        "",
+        "Every unary function includes all special inputs below plus explicit "
+        "domain edges and a deterministic seeded grid (seed derived from "
+        "SHA-256 of `unary:<name>:<dtype>`). Every binary function includes "
+        "`(special, 2)`, `(2, special)`, curated special cross-pairs "
+        "(signed zero, NaN, +-inf, subnormal, large/tiny), explicit edges, "
+        "and a deterministic seeded pair grid (seed from "
+        "`binary:<name>:<dtype>`).",
+        "",
+        "| dtype | special input | exact hex |",
+        "|---|---|---|",
+    ]
+    for dtype_name in ("float64", "float32"):
+        for row in obj["special_inputs"][dtype_name]:
+            lines.append(
+                f"| `{dtype_name}` | `{row['label']}` | `{row['input_hex']}` |"
+            )
+    lines.extend(
+        [
+            "",
+            "## Special functions in NumPy 2.5.5",
+            "",
+            f"Status: `{special['status']}`.",
+            "",
+            special["note"],
+            "",
+            "Probed symbols: "
+            + ", ".join(
+                f"`{name}`={'present' if info['present'] else 'absent'}"
+                for name, info in special["probes"].items()
+            )
+            + ".",
+        ]
+    )
+    if special.get("euler_gamma_hex"):
+        lines.append(
+            f"`np.euler_gamma` constant (float64 hex): "
+            f"`{special['euler_gamma_hex']}`."
+        )
+    lines.extend(
+        [
+            "",
+            "## Tolerance and exactness policy",
+            "",
+            "- **Exact** (`recommended_max_ulps: 0`): IEEE bit-level operations "
+            "and selections (`abs`, `sign`, `floor`, `ceil`, `trunc`, `rint`, "
+            "`reciprocal`, `sqrt` on finite inputs, `square`, `maximum`, "
+            "`minimum`, `fmax`, `fmin`, `copysign`) are cross-platform exact "
+            "for values and signed zero, except NaN sign/payload bits.",
+            "- **Near-exact** (`recommended_max_ulps: 1`): `deg2rad`/`rad2deg` "
+            "constant multiplications; exact on the pinned build, allow 1 ULP "
+            "if the embedded constant rounds differently.",
+            "- **ULP** (`recommended_max_ulps: 4`): libm-dependent elementary/"
+            "binary functions (`exp*`, `log*`, trig/hyperbolic/inverse, `cbrt`, "
+            "`power`, `float_power`, `hypot`, `arctan2`, `remainder`/`mod`/"
+            "`divmod`, `logaddexp*`). Use <=4 ULP against these vectors across "
+            "platforms/libms; exact special-case contracts (NaN, +/-inf, +/-0, "
+            "overflow to inf, underflow to 0) and warning presence/messages "
+            "should still match.",
+            "- NaN results are recorded as canonical positive quiet NaNs "
+            "(`0x7ff8000000000000` float64, `0x7fc00000` float32) unless an "
+            "operation preserves a payload. libm/SIMD platforms may differ in "
+            "NaN sign/payload; compare NaNs with `isnan`, not raw bits. Signed "
+            "zero (`-0.0` vs `+0.0`) *is* semantically significant and stored "
+            "as distinct hex (`0x8000...` vs `0x0000...`).",
+            "- Warnings are stored per case as captured `RuntimeWarning` "
+            "category/message strings (or empty list), with NumPy errstate "
+            "`warn` and Python warning filter `always`. Invalid domains produce "
+            "NaN and/or warnings exactly as recorded.",
+            "",
+            "## Unary functions",
+            "",
+            "| Function | Category | Complexity | Eval class / max ULP | Libm | f64 cases | f32 cases | Warn cases | Domain / caveats |",
+            "|---|---|---|---|---|---:|---:|---:|---|",
+        ]
+    )
+    for name in MATH_UNARY_FUNCTIONS:
+        entry = obj["unary"][name]
+        meta = entry["metadata"]
+        cases = entry["cases"]
+        f64 = sum(1 for c in cases if c["dtype"] == "float64")
+        f32 = sum(1 for c in cases if c["dtype"] == "float32")
+        warns = sum(1 for c in cases if c["warnings"])
+        caveat = meta["domain_caveats"].replace("|", "\\|").replace("\n", " ")
+        extra = meta["caveats"].replace("|", "\\|").replace("\n", " ")
+        lines.append(
+            f"| `{name}` | {meta['category']} | {meta['complexity']} | "
+            f"{meta['eval_class']} / {meta['recommended_max_ulps']} | "
+            f"{'yes' if meta['libm_dependent'] else 'no'} | {f64} | {f32} | "
+            f"{warns} | {caveat} {extra} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Binary functions",
+            "",
+            "| Function | Category | Complexity | Eval class / max ULP | Libm | f64 cases | f32 cases | Warn cases | Domain / caveats |",
+            "|---|---|---|---|---|---:|---:|---:|---|",
+        ]
+    )
+    for name in MATH_BINARY_FUNCTIONS:
+        entry = obj["binary"][name]
+        meta = entry["metadata"]
+        cases = entry["cases"]
+        f64 = sum(1 for c in cases if c["dtype"] == "float64")
+        f32 = sum(1 for c in cases if c["dtype"] == "float32")
+        warns = sum(1 for c in cases if c["warnings"])
+        caveat = meta["domain_caveats"].replace("|", "\\|").replace("\n", " ")
+        extra = meta["caveats"].replace("|", "\\|").replace("\n", " ")
+        if name == "divmod":
+            caveat = (
+                "output_form=pair, output_names=[quotient, remainder]. "
+                + caveat
+            )
+        lines.append(
+            f"| `{name}` | {meta['category']} | {meta['complexity']} | "
+            f"{meta['eval_class']} / {meta['recommended_max_ulps']} | "
+            f"{'yes' if meta['libm_dependent'] else 'no'} | {f64} | {f32} | "
+            f"{warns} | {caveat} {extra} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Platform/libm and verification notes",
+            "",
+            "- Elementary transcendental ufuncs call platform libm (and "
+            "CPU-dispatched NumPy SIMD loops on some builds), so finite results "
+            "are pinned to this NumPy 2.5.5 Darwin arm64 oracle platform. Use "
+            "same-platform replay for bit-identical checks or the per-function "
+            "ULP bound above.",
+            "- `sqrt`, `reciprocal`, `square`, `abs`, rounding functions, "
+            "comparisons/selections (`maximum`/`minimum`/`fmax`/`fmin`), and "
+            "`copysign` do not depend on transcendental libm; they are exact "
+            "IEEE contracts apart from NaN payload/sign bits.",
+            "- `remainder`/`mod`/`divmod` and `logaddexp*` depend on libm "
+            "`fmod`/`log1p`/`exp`/`log` kernels and use the ULP class; signed "
+            "zeros and special inf/NaN outputs remain exact contracts.",
+            "- The JSON stores warning presence and exact warning strings per "
+            "case; `verify_math_functions.py` replays every case against the "
+            "pinned NumPy 2.5.5 environment and checks hex bits, output dtype, "
+            "warnings, coverage metadata, special-function availability, and "
+            "byte-identical sync of this document.",
+            "",
+            "## Reference files (NumPy 2.5.5)",
+            "",
+            "- `numpy/_core/src/umath/loops_math.dispatch.c.src` and "
+            "`loops_umath_fp.dispatch.c.src` (SIMD/libm dispatch for math "
+            "ufuncs), `numpy/_core/src/umath/loops.c.src` (scalar loops and "
+            "special-case kernels), `numpy/_core/src/umath/umathmodule.c` "
+            "(ufunc registration, `float_power` float64 promotion).",
+            "- `numpy/_core/src/common/npy_math.c.src` / `npy_math_complex.c.src` "
+            "(NumPy math wrappers, degree/radian constants, NaN/inf contracts).",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Output + manifest
 # ---------------------------------------------------------------------------
 
@@ -7928,6 +9458,7 @@ def generate_all() -> None:
     legacy_obj, _ = gen_legacy_vectors()
     promotion_obj, _ = gen_promotion_vectors()
     array_semantics_obj, _ = gen_array_semantics_vectors()
+    math_functions_obj = gen_math_functions_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
@@ -7941,6 +9472,7 @@ def generate_all() -> None:
         "legacy.json": legacy_obj,
         "promotion.json": promotion_obj,
         "array_semantics.json": array_semantics_obj,
+        "math_functions.json": math_functions_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -7978,6 +9510,10 @@ def generate_all() -> None:
     )
     (VECTORS_DIR / "ARRAY_SEMANTICS.md").write_text(
         render_array_semantics_summary(array_semantics_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "MATH_FUNCTIONS.md").write_text(
+        render_math_functions_summary(math_functions_obj),
         encoding="utf-8",
     )
 
