@@ -23,6 +23,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "numrust-bench"
+version = "0.0.0"
+dependencies = [
+ "numrust",
+]
+
+[[package]]
 name = "numrust-core"
 version = "0.1.0"
 

@@ -242,6 +242,18 @@ Rust tests use the normal Rust test harness; test vectors are checked in under
 | FFT | `f64`/`Complex128` `rtol = atol = 1e-12` vs pocketfft; shifts and frequencies exact; f32/Complex64 tested separately |
 | Linalg | Unique outputs f64 `rtol = atol = 1e-12`, f32 `rtol = 1e-5`/`atol = 1e-6`, ill-conditioned `rtol = 1e-6`/`atol = 1e-8`; integer matrix ops exact; decompositions verified by invariants |
 
+## Benchmarks
+
+A local benchmark suite comparing Python NumPy 2.5.5 with Rust `numrust`
+(release build) lives in `benchmarks/` (`numpy_bench.py`, `compare.py`,
+`README.md`) and `crates/numrust-bench/` (an unpublished dev-tool binary using
+only `std`). Reproduction instructions and methodology caveats are in
+[`benchmarks/README.md`](../benchmarks/README.md); the checked-in local report
+and interpretation are in [`docs/benchmarks.md`](benchmarks.md).
+
+Benchmarks are **not run in CI** because timing is noisy across shared
+runners; the checked-in numbers are a machine-specific snapshot.
+
 ## CI and workspace files
 
 `.github/workflows/ci.yml` has two jobs:

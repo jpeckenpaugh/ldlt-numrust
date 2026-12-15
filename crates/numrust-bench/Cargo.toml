@@ -1,0 +1,13 @@
+[package]
+name = "numrust-bench"
+version = "0.0.0"
+edition = "2021"
+description = "Local benchmark harness comparing numrust with NumPy 2.5.5"
+publish = false
+
+[[bin]]
+name = "numrust-bench"
+path = "src/main.rs"
+
+[dependencies]
+numrust = { path = "../..", features = ["random", "core", "array", "ufunc", "math", "fft", "linalg"] }

@@ -93,6 +93,7 @@ plain-data accessible; pickling-style serialization is out of scope. See
 - [Arrays, dtypes, and ufuncs](docs/arrays.md) — core dtypes, NEP 50, views/indexing, ufuncs, sorting
 - [Math, FFT, and linear algebra](docs/math-fft-linalg.md) — numerical APIs, algorithms, tolerances, limits
 - [Testing and verification](docs/testing.md) — oracle tooling, vector suites, test layout, CI, local setup
+- [Benchmarks](docs/benchmarks.md) — local NumPy 2.5.5 vs Rust benchmark methodology, environment, and results
 - [Attribution](docs/attribution.md) — upstream references, licenses, independent-implementation notes
 
 Tooling details live in [`tools/numpy_oracle/README.md`](tools/numpy_oracle/README.md).
