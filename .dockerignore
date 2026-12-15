@@ -1,0 +1,8 @@
+target/
+.git/
+.github/
+tools/numpy_oracle/.venv/
+tools/numpy_oracle/__pycache__/
+**/__pycache__/
+*.pyc
+.DS_Store

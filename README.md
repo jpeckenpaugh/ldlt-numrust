@@ -288,6 +288,10 @@ assert_eq!(PCG64::from_seed_sequence(&ss).next_u64(), 0xa30febcfd9c2825f);
 ## Verification
 
 ```sh
+# `default-members` includes the root facade and every crate, so a bare
+# `cargo test` (or `cargo test --all-targets`) runs the entire workspace.
+cargo test --all-targets
+cargo test --workspace --all-features --all-targets
 cargo test --workspace
 cargo test --workspace --features alloc
 cargo test --workspace --all-features
@@ -321,6 +325,16 @@ cargo check --target thumbv7em-none-eabi --no-default-features --features linalg
 cargo check --target thumbv7em-none-eabi --no-default-features --features fft,linalg
 python3 tools/numpy_oracle/check_manifest.py
 ```
+
+`Cargo.lock` is committed to the repository for reproducible workspace
+builds. A root `Dockerfile` provides a reproducible Debian-based environment
+with the stable Rust toolchain (rustfmt/clippy plus the wasm32/thumb targets)
+and Python 3.12 for the oracle tooling; it runs
+`cargo test --workspace --all-features --all-targets`. `config/default.toml`
+holds informational default run/verification settings (the canonical test
+command, workspace/all-targets/all-features flags, formatting and clippy
+commands); it is a convenience descriptor for scorecards and tooling, not a
+file loaded or required by the `numrust` crate.
 
 The library itself is `#![no_std]`, forbids `unsafe`, and has no
 non-workspace dependencies under default features; tests use the normal Rust

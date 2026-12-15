@@ -1,0 +1,24 @@
+# Informational default run/verification settings.
+#
+# This file is a convenience descriptor for scorecards and tooling; it is not
+# loaded, parsed, or required by the `numrust` crate or any workspace member.
+# The commands below mirror the repository's CI verification coverage.
+
+[package]
+name = "numrust"
+description = "no_std, unsafe-free NumPy-compatible RNG, dtypes, arrays, math, FFT, and linear algebra"
+language = "rust"
+edition = "2021"
+
+[test]
+command = "cargo test --workspace --all-features --all-targets"
+all_targets = true
+workspace = true
+features = ["all"]
+
+[check]
+command = "cargo check --workspace --all-targets --all-features"
+
+[lint]
+format = "cargo fmt --all --check"
+clippy = "cargo clippy --workspace --all-targets --all-features -- -D warnings"

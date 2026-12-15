@@ -1,5 +1,9 @@
 [workspace]
 members = ["crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math", "crates/numrust-fft", "crates/numrust-linalg"]
+# Include the root facade and every workspace crate in bare `cargo test` /
+# `cargo build` invocations so `cargo test --all-targets` exercises the entire
+# workspace from the repository root.
+default-members = [".", "crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math", "crates/numrust-fft", "crates/numrust-linalg"]
 resolver = "2"
 
 [package]
