@@ -34,6 +34,9 @@
 #[cfg(feature = "core")]
 pub use numrust_core::*;
 
+#[cfg(feature = "array")]
+pub use numrust_array::*;
+
 #[cfg(feature = "random")]
 pub use numrust_random::{
     sample_count_from_dims, validate_dirichlet_ndim, validate_multinomial_ndim,

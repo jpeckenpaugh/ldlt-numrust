@@ -1,0 +1,23 @@
+[package]
+name = "numrust-array"
+version = "0.1.0"
+edition = "2021"
+description = "no_std NumPy 2.5.5 shape, stride, view, slicing, broadcasting, and assignment semantics"
+license = "MIT"
+repository = "https://github.com/jpeckenpaugh/ldlt-numrust"
+homepage = "https://github.com/jpeckenpaugh/ldlt-numrust"
+documentation = "https://docs.rs/numrust-array"
+readme = "../../README.md"
+keywords = ["numpy", "array", "broadcasting", "no-std"]
+categories = ["no-std", "data-structures"]
+
+[lib]
+name = "numrust_array"
+path = "src/lib.rs"
+
+[features]
+default = []
+alloc = []
+
+[dependencies]
+numrust-core = { version = "0.1.0", path = "../numrust-core" }
