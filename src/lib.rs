@@ -40,6 +40,14 @@ pub use numrust_array::*;
 #[cfg(feature = "ufunc")]
 pub use numrust_ufunc::*;
 
+/// Deterministic `no_std` elementary math functions (NumPy 2.5.5 math ufunc
+/// semantics). Exposed as a module rather than glob-reexported because names
+/// such as `power` and `remainder` overlap with the ufunc facade exports.
+#[cfg(feature = "math")]
+pub mod math {
+    pub use numrust_math::*;
+}
+
 #[cfg(feature = "random")]
 pub use numrust_random::{
     sample_count_from_dims, validate_dirichlet_ndim, validate_multinomial_ndim,
