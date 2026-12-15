@@ -29,14 +29,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Clippy with alloc
+        run: cargo clippy --workspace --all-targets --features alloc -- -D warnings
+
       - name: Test default features
         run: cargo test --workspace
+
+      - name: Test alloc feature
+        run: cargo test --workspace --features alloc
 
       - name: Check feature combinations
         run: |
           cargo check --no-default-features
           cargo check --no-default-features --features random
           cargo check --no-default-features --features core
+          cargo check --no-default-features --features array
+          cargo check --no-default-features --features ufunc
+          cargo check --no-default-features --features array,alloc
+          cargo check --no-default-features --features core,array,ufunc
 
       - name: Check wasm32-unknown-unknown
         run: |
@@ -178,3 +188,6 @@ jobs:
 
       - name: Verify array semantics vectors
         run: python verify_array_semantics.py
+
+      - name: Verify math function vectors
+        run: python verify_math_functions.py
