@@ -317,7 +317,7 @@ fn random_interval<B: BitGenerator>(bitgen: &mut B, maximum: u64) -> u64 {
 }
 
 /// NumPy's `random_standard_gamma` (double precision).
-fn standard_gamma_f64<B: BitGenerator>(bitgen: &mut B, shape: f64) -> f64 {
+pub(crate) fn standard_gamma_f64<B: BitGenerator>(bitgen: &mut B, shape: f64) -> f64 {
     if shape == 1.0 {
         standard_exponential_f64(bitgen)
     } else if shape == 0.0 {
@@ -365,7 +365,7 @@ fn standard_gamma_f64<B: BitGenerator>(bitgen: &mut B, shape: f64) -> f64 {
 }
 
 /// `random_gamma(bitgen, shape, scale) = scale * random_standard_gamma`.
-fn gamma_f64<B: BitGenerator>(bitgen: &mut B, shape: f64, scale: f64) -> f64 {
+pub(crate) fn gamma_f64<B: BitGenerator>(bitgen: &mut B, shape: f64, scale: f64) -> f64 {
     scale * standard_gamma_f64(bitgen, shape)
 }
 
@@ -653,7 +653,7 @@ fn binomial_inversion<B: BitGenerator>(bitgen: &mut B, n: i64, p: f64) -> i64 {
 /// NumPy's `random_binomial` with the per-generator `binomial_t` cache
 /// ignored across calls (parameters are deterministic functions of `n`, `p`,
 /// so recomputing them does not affect the random stream or result).
-fn binomial_sample<B: BitGenerator>(bitgen: &mut B, n: i64, p: f64) -> i64 {
+pub(crate) fn binomial_sample<B: BitGenerator>(bitgen: &mut B, n: i64, p: f64) -> i64 {
     if n == 0 || p == 0.0 {
         return 0;
     }

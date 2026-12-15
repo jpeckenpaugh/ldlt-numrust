@@ -23,12 +23,15 @@
 mod bit_generator;
 mod continuous;
 mod discrete;
+mod extended;
 mod fma;
 mod generator;
 mod integers;
 mod legacy;
+mod linalg;
 mod math;
 mod mt19937;
+mod multivariate;
 mod pcg64;
 mod pcg64dxsm;
 mod philox;
@@ -40,12 +43,18 @@ mod ziggurat_constants;
 pub use bit_generator::{BitGenerator, StateError};
 pub use continuous::{ScaleError, UniformError};
 pub use discrete::DiscreteError;
+pub use extended::{validate_size_dims, ExtendedError};
 pub use generator::Generator;
 pub use integers::{BoundedError, Integer, IntegerError};
 pub use legacy::{
     LegacyChoiceOptions, LegacyError, LegacyRandomState, LegacySeedError, LegacyState, RandomState,
 };
 pub use mt19937::MT19937;
+pub use multivariate::{
+    validate_dirichlet_ndim, validate_multinomial_ndim, validate_multinomial_pvals,
+    validate_multivariate_normal_shapes, CheckValid, MultivariateNormalScratch, MvnMethod,
+    MvnOptions,
+};
 pub use pcg64::PCG64;
 pub use pcg64dxsm::PCG64DXSM;
 pub use philox::Philox;

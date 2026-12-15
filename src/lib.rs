@@ -28,9 +28,12 @@
 
 #[cfg(feature = "random")]
 pub use numrust_random::{
-    sample_count_from_dims, validate_probabilities, validate_probabilities_with_ndim, BitGenerator,
-    BoundedError, Choice2dGeometry, ChoiceOptions, ChoiceScratch, DiscreteError, Generator,
+    sample_count_from_dims, validate_dirichlet_ndim, validate_multinomial_ndim,
+    validate_multinomial_pvals, validate_multivariate_normal_shapes, validate_probabilities,
+    validate_probabilities_with_ndim, validate_size_dims, BitGenerator, BoundedError, CheckValid,
+    Choice2dGeometry, ChoiceOptions, ChoiceScratch, DiscreteError, ExtendedError, Generator,
     Integer, IntegerError, LegacyChoiceOptions, LegacyError, LegacyRandomState, LegacySeedError,
-    LegacyState, Philox, ProbabilityPrecision, RandomState, SamplingError, ScaleError, SeedError,
-    SeedSequence, SpawnError, StateError, UniformError, MT19937, PCG64, PCG64DXSM, SFC64,
+    LegacyState, MultivariateNormalScratch, MvnMethod, MvnOptions, Philox, ProbabilityPrecision,
+    RandomState, SamplingError, ScaleError, SeedError, SeedSequence, SpawnError, StateError,
+    UniformError, MT19937, PCG64, PCG64DXSM, SFC64,
 };
