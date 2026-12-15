@@ -9,8 +9,10 @@ A `no_std`, zero-dependency, `unsafe`-free Rust port of NumPy's
 sampling, discrete, extended univariate and multivariate distributions),
 legacy MT19937-based `RandomState`, core dtype/NEP 50 promotion semantics,
 `no_std` array containers/views/ufuncs/reductions/sorting (with an optional
-`alloc` feature for dynamic-dimensional arrays), and deterministic pure-Rust
-elementary math functions (with an opt-in `math` feature).
+`alloc` feature for dynamic-dimensional arrays), deterministic pure-Rust
+elementary math functions (opt-in `math` feature), caller-buffer FFT
+operations (opt-in `fft` feature), and caller-buffer linear algebra (opt-in
+`linalg` feature).
 
 ## Feasibility verdict
 
@@ -51,17 +53,42 @@ tolerance on the remaining one), and `eigh`/`svd` use a deterministic
 symmetric Jacobi factorizer with documented LAPACK sign/order deviations
 (random stream and state remain exact).
 
+Phase 5 adds two opt-in, `no_std`, zero-external-dependency crates in the same
+caller-buffer style and with the same `unsafe`-free policy:
+
+- `numrust-fft`: all 514 oracle transform/frequency cases and 40 error
+  contracts pass. General `f64`/`Complex128` transforms are compared with
+  NumPy 2.5.5 pocketfft at `rtol = atol = 1e-12` (a pure-Rust mixed-radix
+  backend is not bit-identical to pocketfft); shifts and frequency generators
+  are exact and checked bit-for-bit. No allocation is required: callers pass
+  output and scratch slices (`scratch.len() >= 4 * L`, largest transformed
+  axis length `L`). The crate's optional `alloc` feature adds `*_vec`
+  conveniences.
+- `numrust-linalg`: all 568 oracle cases and 41 error contracts pass.
+  Unique-output operations (`solve`, `inv`, `det`, `slogdet`, `cholesky`,
+  `norm`, `matrix_power`, `matmul`, `dot`, `transpose`) are checked with
+  documented tolerances (f64 `rtol = atol = 1e-12`, f32 `rtol = 1e-5`/
+  `atol = 1e-6`, ill-conditioned fixtures `rtol = 1e-6`/`atol = 1e-8`; integer
+  `matrix_power`/`matmul`/`dot`/`transpose` exact). Sign/order-ambiguous
+  decompositions (`qr`, `svd`, `eig`, `eigh`) are checked by algebraic
+  invariants and unique spectral values rather than LAPACK element-wise
+  equality. Every routine writes into caller-provided output/scratch slices
+  and never allocates.
+
 ## Workspace layout
 
 - `numrust` (repository root): facade crate preserving the public
   `numrust::{SeedSequence, PCG64, Generator, ...}` exports and re-exporting
   `numrust_core`, `numrust_array`, and `numrust_ufunc` items. Default features:
   `random`, `core`, `array`, `ufunc` (all optional); `ufunc` includes `array`
-  and `core`, `array` includes `core`; `alloc` forwards to
-  `numrust-array?/alloc` and enables `ArrayD`. The opt-in `math` feature
-  forwards to `numrust-math` and exposes it as the `numrust::math` module
-  (module path avoids collisions with ufunc facade names such as `power`).
-  `no_std`, no external dependencies, no `unsafe`.
+  and `core`, `array` includes `core`. Opt-in `math`, `fft`, and `linalg`
+  features forward to `numrust-math`, `numrust-fft`, and `numrust-linalg` and
+  expose `numrust::math`, `numrust::fft`, and `numrust::linalg` modules
+  (module paths avoid collisions with ufunc facade names such as `power`);
+  `fft` and `linalg` include `core` and `math`. The `alloc` feature forwards
+  to `numrust-array?/alloc` and enables `ArrayD`; `numrust-fft`'s separate
+  `alloc` feature enables its `*_vec` helpers. `no_std`, no external
+  dependencies, no `unsafe`.
 - `crates/numrust-random`: implementation of `SeedSequence` and spawning
   helpers, `BitGenerator` and the five built-in bit generators, `Generator`
   (integers, continuous, sampling, discrete, extended univariate and
@@ -83,23 +110,36 @@ symmetric Jacobi factorizer with documented LAPACK sign/order deviations
   math ufunc semantics, including Payne-Hanek argument reduction for huge trig
   inputs up to `1e300`. Features: `default = []`; `std` and reserved/no-op
   `platform-libm` do not change the verified pure-Rust numerical path.
+- `crates/numrust-fft`: `no_std`, zero-external-dependency FFT operations —
+  caller-buffer `fft`, `ifft`, `rfft`, `irfft`, `fft2`, `ifft2`, `fftn`,
+  `ifftn`, exact `fftshift`/`ifftshift`/`fftfreq`/`rfftfreq`, real and complex
+  inputs, `axis`/`n`/`s`/`norm` handling, and NumPy-compatible error
+  contracts. Alloc-free by default (`scratch.len() >= 4 * L`); optional
+  `alloc` feature adds `*_vec` helpers. Uses a mixed-radix Cooley–Tukey core
+  (direct DFT for prime factors and small lengths).
+- `crates/numrust-linalg`: `no_std`, zero-external-dependency linear algebra —
+  caller-buffer `solve`, `inv`, `det`, `slogdet`, `cholesky`, `qr`, `svd`,
+  `eig` (complex output for real matrices), `eigh`, `norm`, `matrix_power`
+  (plus exact-integer `matrix_power_i64`), `matmul`, `dot`, and `transpose`,
+  with scratch-length helpers and NumPy-compatible error contracts. No
+  allocation and no fixed matrix-size limit.
 - `tools/numpy_oracle/`: offline Python/NumPy tooling that generates and
   verifies the checked-in reference vectors under
   `tools/numpy_oracle/vectors/` (NumPy 2.5.5), including the generator,
   manifest checker, and per-surface verification scripts (including
-  `verify_promotion.py`, `verify_array_semantics.py`, and
-  `verify_math_functions.py`). Python is not needed to build or test the Rust
-  crates.
+  `verify_promotion.py`, `verify_array_semantics.py`,
+  `verify_math_functions.py`, `verify_fft.py`, and `verify_linalg.py`).
+  Python is not needed to build or test the Rust crates.
 
-## Compatibility matrix (v5)
+## Compatibility matrix (v6)
 
-Per `plan.md` scope tiers:
+Per `plan.md` scope tiers (all phases 0–5 implemented):
 
-| Tier | Area | Status (v5) |
+| Tier | Area | Status (v6) |
 |---|---|---|
-| 1 | Random: `SeedSequence`, bit generators, `Generator` distributions, legacy `RandomState` | **Implemented and tested:** `SeedSequence` with spawning helpers (`spawn`, `spawn_one`, `spawn_into`, `spawn_key`, `entropy_words`, `pool_size`, `n_children_spawned`, `set_n_children_spawned`, `from_words_with_children`, `entropy_complete`); all five built-in bit generators (`PCG64`, `PCG64DXSM`, `MT19937`, `Philox`, `SFC64`) via the extended `BitGenerator` trait (`next_double`, `supports_advance`) and `Generator<B>`; `Generator` with PCG64 for all integer dtypes (`uint8`–`uint64`, `int8`–`int64`, Lemire and masked); continuous draws (`random`, `uniform`, `standard_normal`, `normal`, `standard_exponential`, `exponential`, f64/f32 variants, `bytes`); sampling (`choice_*`, `random_interval`, `shuffle`, `shuffle_axis`, `permutation_range`, `permutation`, `permutation_axis`, `permuted`); discrete (`binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, plus scalar `_one` variants); extended univariate (`standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, plus `_one` variants); multivariate (`multinomial`, `dirichlet`, `multivariate_normal` with `cholesky`/`eigh`/`svd` symmetric-PSD paths); legacy `RandomState`/`LegacyRandomState` with `LegacyState`, legacy seeding/state access, and legacy methods (`randint`, `random`, `rand`, `random_integers`, `choice`, `permutation`, `shuffle`, `bytes`, `normal`, `standard_normal`, `gamma`, `poisson`); and error types (`IntegerError`, `UniformError`, `ScaleError`, `SamplingError`, `DiscreteError`, `ExtendedError`, `LegacySeedError`, `LegacyError`, `SpawnError`, `StateError`). State serialization: plain-data state access exists for generators and legacy state; pickling-style serialization is out of scope. |
-| 2 | Array semantics: dtypes, casting/NEP 50 promotion, broadcasting, strides/views, indexing, ufuncs, reductions, sorting | **Implemented and tested (core surface):** dtype system (`numrust-core`, 14 dtypes including `float16`/complex, bounds, NEP 50 promotion, casting, scalar conversion); `numrust-array` shapes/strides/views, slicing, basic indexing, broadcasting, reshape, transpose, and assignment, plus `alloc`-gated `ArrayD`; `numrust-ufunc` arithmetic/comparison/logical ufuncs, reductions (`sum`, `prod`, `min`, `max`, `mean`, `var`, `std`, `argmin`, `argmax`, `any`, `all`, `count_nonzero`), sort/argsort/unique, and concat/stack. **Deferred/remaining:** fancy indexing (integer-array and boolean masks); general introsort tie behavior outside pinned vectors; pairwise summation parity for large arrays; optional broader ufunc math/special coverage. |
-| 3 | Numeric heavyweights: math/special functions, FFT, general linalg | **Implemented and tested (elementary math):** opt-in `numrust-math` crate (facade module `numrust::math`, feature `math`) provides 31 unary and 14 binary no_std pure-Rust f64/f32 elementary functions matching all 4,863 math-function oracle cases within the documented ULP policy (exact for `abs`/`sign`/rounding/`sqrt`/selection/`copysign`, `<= 1 ULP` for `deg2rad`/`rad2deg`, `<= 4 ULP` for transcendentals; NaN payload/sign and RuntimeWarnings not modeled). Multivariate distributions (including MVN `cholesky`/`eigh`/`svd` internal linalg) are done under `random`. Special functions are not separately exposed by NumPy 2.5.5 (`erf`/`gamma` absent); FFT and general linalg remain pending (only MVN's internal linalg exists). |
+| 1 | Random: `SeedSequence`, bit generators, `Generator` distributions, legacy `RandomState` | **Complete:** `SeedSequence` with spawning helpers (`spawn`, `spawn_one`, `spawn_into`, `spawn_key`, `entropy_words`, `pool_size`, `n_children_spawned`, `set_n_children_spawned`, `from_words_with_children`, `entropy_complete`); all five built-in bit generators (`PCG64`, `PCG64DXSM`, `MT19937`, `Philox`, `SFC64`) via the extended `BitGenerator` trait (`next_double`, `supports_advance`) and `Generator<B>`; `Generator` with PCG64 for all integer dtypes (`uint8`–`uint64`, `int8`–`int64`, Lemire and masked); continuous draws (`random`, `uniform`, `standard_normal`, `normal`, `standard_exponential`, `exponential`, f64/f32 variants, `bytes`); sampling (`choice_*`, `random_interval`, `shuffle`, `shuffle_axis`, `permutation_range`, `permutation`, `permutation_axis`, `permuted`); discrete (`binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, plus scalar `_one` variants); extended univariate (`standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, plus `_one` variants); multivariate (`multinomial`, `dirichlet`, `multivariate_normal` with `cholesky`/`eigh`/`svd` symmetric-PSD paths); legacy `RandomState`/`LegacyRandomState` with `LegacyState`, legacy seeding/state access, and legacy methods (`randint`, `random`, `rand`, `random_integers`, `choice`, `permutation`, `shuffle`, `bytes`, `normal`, `standard_normal`, `gamma`, `poisson`); and error types (`IntegerError`, `UniformError`, `ScaleError`, `SamplingError`, `DiscreteError`, `ExtendedError`, `LegacySeedError`, `LegacyError`, `SpawnError`, `StateError`). State serialization: plain-data state access exists for generators and legacy state; pickling-style serialization is out of scope. |
+| 2 | Array semantics: dtypes, casting/NEP 50 promotion, broadcasting, strides/views, indexing, ufuncs, reductions, sorting | **Complete with documented deferrals:** dtype system (`numrust-core`, 14 dtypes including `float16`/complex, bounds, NEP 50 promotion, casting, scalar conversion); `numrust-array` shapes/strides/views, slicing, basic indexing, broadcasting, reshape, transpose, and assignment, plus `alloc`-gated `ArrayD`; `numrust-ufunc` arithmetic/comparison/logical ufuncs, reductions (`sum`, `prod`, `min`, `max`, `mean`, `var`, `std`, `argmin`, `argmax`, `any`, `all`, `count_nonzero`), sort/argsort/unique, and concat/stack. **Deferred:** fancy indexing (integer-array and boolean masks); general introsort tie behavior outside pinned vectors; pairwise summation parity for large arrays; optional broader ufunc math/special coverage. |
+| 3 | Numeric heavyweights: math/special functions, FFT, general linalg | **Complete with documented tolerances/deferrals:** `numrust-math` (opt-in `math`, facade `numrust::math`) provides 31 unary and 14 binary no_std pure-Rust f64/f32 elementary functions matching all 4,863 math-function oracle cases within the documented ULP policy (exact for `abs`/`sign`/rounding/`sqrt`/selection/`copysign`, `<= 1 ULP` for `deg2rad`/`rad2deg`, `<= 4 ULP` for transcendentals; NaN payload/sign and RuntimeWarnings not modeled). `numrust-fft` (opt-in `fft`, facade `numrust::fft`) implements `fft`/`ifft`/`rfft`/`irfft`/`fft2`/`ifft2`/`fftn`/`ifftn` plus exact `fftshift`/`ifftshift`/`fftfreq`/`rfftfreq`, passing all 514 oracle cases and 40 errors with f64 tolerance `1e-12` and documented pocketfft divergence. `numrust-linalg` (opt-in `linalg`, facade `numrust::linalg`) implements `solve`/`inv`/`det`/`slogdet`/`cholesky`/`qr`/`svd`/`eig`/`eigh`/`norm`/`matrix_power`/`matmul`/`dot`/`transpose`, passing all 568 oracle cases and 41 errors under documented tolerances and algebraic invariants for sign/order-ambiguous factorizations. Multivariate distributions (including MVN `cholesky`/`eigh`/`svd` internal linalg) are done under `random`. **Deferred:** separate special-function ufuncs (not exposed by NumPy 2.5.5; `erf`/`gamma` absent); complex linalg inputs; negative `i64` matrix powers; FFT `f32`/`Complex64` oracle vectors, Bluestein acceleration for large prime lengths. |
 | 4 | Object/string/datetime dtypes, `.npy` I/O, printing/repr, masked arrays, OS entropy, Python interop | **Out of scope** — documented non-goals. |
 
 ## Scope
@@ -170,8 +210,32 @@ Included:
   4,863 oracle cases with exact IEEE/special-value contracts. `no_std` and
   dependency-free; `std` and reserved `platform-libm` features do not alter
   the deterministic pure-Rust backend.
+- FFT layer via the optional `fft` feature (`numrust-fft`, includes `core`
+  and `math`, exposes `numrust::fft`): caller-buffer `fft`, `ifft`, `rfft`,
+  `irfft`, `fft2`, `ifft2`, `fftn`, `ifftn` for `f64`/`f32` real and
+  `Complex128`/`Complex64` input via `ComplexInput`, with NumPy `axis`/`n`/`s`
+  and `Norm` (`backward`/`forward`/`ortho`) semantics; exact
+  `fftshift`/`ifftshift`/`fftfreq`/`rfftfreq`. Transforms require an output
+  slice of the exact size and scratch of at least `4 * L` (`L` = largest
+  transformed length), and return NumPy-compatible `FftError` contracts for
+  invalid arguments/lengths. All 514 oracle cases and 40 error cases pass;
+  `f64`/`Complex128` transforms use `rtol = atol = 1e-12` against pocketfft
+  (shifts/frequencies exact). `numrust-fft`'s optional `alloc` feature adds
+  `fft_vec`/`ifft_vec`/`rfft_vec`/`irfft_vec`/`fftshift_vec`/`ifftshift_vec`/
+  `fftfreq_vec`/`rfftfreq_vec`; the facade `alloc` feature does not enable
+  them (enable the `numrust-fft` crate's `alloc` feature directly for now).
+- Linalg layer via the optional `linalg` feature (`numrust-linalg`, includes
+  `core` and `math`, exposes `numrust::linalg`): caller-buffer `solve`, `inv`,
+  `det`, `slogdet`, `cholesky`, `qr`, `svd`, `eig` (complex eigenvalues and
+  eigenvectors for real matrices), `eigh`, `norm`, `matrix_power` (floating
+  point; `matrix_power_i64` preserves exact `i64`), `matmul`, `dot`, and
+  `transpose`, with scratch-length helpers and `LinAlgError` contracts. All 568
+  oracle cases and 41 error cases pass using documented tolerances (f64
+  `rtol = atol = 1e-12`, f32 `rtol = 1e-5`/`atol = 1e-6`, ill-conditioned
+  `rtol = 1e-6`/`atol = 1e-8`) and algebraic invariants for `qr`/`svd`/`eig`/
+  `eigh` sign/order ambiguity.
 
-Not included (planned or documented non-goals):
+Not included (planned or documented non-goals/limitations):
 
 - Pickling-style state serialization (plain-data state access and
   restore via `LegacyState`/`from_state` are included; serialization is out of
@@ -180,9 +244,21 @@ Not included (planned or documented non-goals):
   general introsort tie ordering outside pinned vectors, pairwise summation
   parity for large arrays, and broader ufunc math/special coverage remain
   optional/deferred.
-- Special functions, FFT, and general linalg remain out of scope/pending;
-  NumPy 2.5.5 exposes no general special-function ufuncs (`erf`/`gamma`
-  absent), and only multivariate-normal internal linalg exists.
+- Special-function ufuncs are not separately exposed (NumPy 2.5.5 exposes no
+  general `erf`/`gamma` ufuncs); multivariate-normal internal linalg stays in
+  `random` alongside the public `linalg` crate.
+- FFT limitations: general transform outputs are tolerance-evaluated, not
+  bit-identical to NumPy's pocketfft; prime-length transforms use an `O(n^2)`
+  direct DFT base (no Bluestein yet); `f32`/`Complex64` works via the generic
+  API but the pinned FFT oracle vectors cover only `f64`/`Complex128`
+  transforms and `f64` frequencies.
+- Linalg limitations: complex **inputs** are not implemented (`eig` does
+  produce complex outputs); `matmul`/`dot`/`transpose` cover real
+  `f64`/`f32`/`i64`; `matrix_power_i64` rejects negative powers (the code
+  returns a documented `LinAlgError` rather than an integer inverse);
+  `qr`/`svd`/`eig`/`eigh` signs and ordering are implementation-defined and
+  `eig` has a convergence guard falling back to the current diagonal on
+  pathological inputs.
 - Random entropy from the OS (`SeedSequence()` with `entropy=None`); `no_std`
   callers must supply entropy.
 
@@ -216,19 +292,33 @@ cargo test --workspace
 cargo test --workspace --features alloc
 cargo test --workspace --all-features
 cargo test --workspace --features math
+cargo test --workspace --features fft
+cargo test --workspace --features linalg
+cargo test --workspace --features fft,linalg
+cargo test -p numrust-fft --all-features
+cargo test -p numrust-linalg
 cargo check --no-default-features
 cargo check --no-default-features --features random
 cargo check --no-default-features --features core
 cargo check --no-default-features --features array
 cargo check --no-default-features --features ufunc
 cargo check --no-default-features --features math
+cargo check --no-default-features --features fft
+cargo check --no-default-features --features linalg
+cargo check --no-default-features --features fft,linalg
 cargo check --no-default-features --features array,alloc
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --features alloc -- -D warnings
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check --target wasm32-unknown-unknown --no-default-features --features math
+cargo check --target wasm32-unknown-unknown --no-default-features --features fft
+cargo check --target wasm32-unknown-unknown --no-default-features --features linalg
+cargo check --target wasm32-unknown-unknown --no-default-features --features fft,linalg
 cargo check --target thumbv7em-none-eabi --no-default-features --features math
+cargo check --target thumbv7em-none-eabi --no-default-features --features fft
+cargo check --target thumbv7em-none-eabi --no-default-features --features linalg
+cargo check --target thumbv7em-none-eabi --no-default-features --features fft,linalg
 python3 tools/numpy_oracle/check_manifest.py
 ```
 
@@ -254,6 +344,15 @@ edge-behavior checks in `edge_behavior.rs`, and a facade feature test in
 `sqrt`/selection/`copysign`; `<= 1 ULP` for `deg2rad`/`rad2deg`; `<= 4 ULP`
 for transcendentals and modular functions; NaN payload/sign bits and
 RuntimeWarnings are not modeled.
+`numrust-fft` has crate oracle tests in
+`crates/numrust-fft/tests/fft_oracle.rs` (all 514 transform/frequency cases
+within `rtol = atol = 1e-12` for f64/Complex128; exact shifts and
+frequencies; all 40 error contracts) plus `extra.rs` for alloc helpers,
+f32/Complex64 roundtrips, and edge behavior. `numrust-linalg` has crate oracle
+tests in `crates/numrust-linalg/tests/oracle_linalg.rs` (all 568 cases,
+41 error contracts, exact integer paths, tolerance-checked unique outputs,
+and algebraic invariants for QR/SVD/eig/eigh) plus `edge_cases.rs`; the oracle
+is also replayed independently by `verify_linalg.py`.
 Legacy `normal`/`gamma` float comparisons use a documented 18 ULP tolerance
 against the macOS arm64 NumPy libm reference; integer and state streams are
 exact. Extended univariate transcendentals and `dirichlet` use a documented
@@ -284,6 +383,8 @@ cd tools/numpy_oracle
 .venv/bin/python verify_promotion.py
 .venv/bin/python verify_array_semantics.py
 .venv/bin/python verify_math_functions.py
+.venv/bin/python verify_fft.py
+.venv/bin/python verify_linalg.py
 ```
 
 `verify_bitgenerators.py` checks `vectors/bitgenerators.json` across
@@ -296,8 +397,13 @@ reductions, sorting, concatenate/stack) against pinned NumPy 2.5.5.
 `verify_math_functions.py` checks `vectors/math_functions.json`, the oracle
 for elementary unary/binary float64/float32 ufuncs, special inputs, dtypes,
 warnings, and outputs under the documented ULP tolerances (plus the rendered
-math summary).
-`check_manifest.py` uses only the Python standard library and verifies the
+math summary). Phase 5 verifiers `verify_fft.py` and `verify_linalg.py` check
+`vectors/fft.json` (514 successful cases + 40 error contracts) and
+`vectors/linalg.json` (568 successful cases + 41 error contracts) against the
+pinned NumPy 2.5.5 build: FFT replay exact-bit on NumPy's own pocketfft and
+linalg unique outputs within per-case tolerances, sign/order-ambiguous
+decompositions via algebraic invariants and spectral values, and all error
+messages/classes exact. `check_manifest.py` uses only the Python standard library and verifies the
 generator hash, vector checksums/sizes, and that no vector files are missing or
 unlisted.
 
@@ -306,16 +412,17 @@ unlisted.
 `.github/workflows/ci.yml` runs format and Clippy checks (default, `alloc`,
 and `--all-features`), `cargo test --workspace` (default, `alloc`, and
 `--all-features`), default/feature/target builds (`--no-default-features`,
-`random`, `core`, `array`, `ufunc`, `math`, `array,alloc`, plus
-`wasm32-unknown-unknown` and `thumbv7em-none-eabi` checks including `math`),
-the `forbid(unsafe_code)` and default-feature dependency audits, the stdlib
+`random`, `core`, `array`, `ufunc`, `math`, `fft`, `linalg`, `fft,linalg`,
+`array,alloc`, plus `wasm32-unknown-unknown` and `thumbv7em-none-eabi`
+checks including `math`, `fft`, `linalg`, and `fft,linalg`), the
+`forbid(unsafe_code)` and default-feature dependency audits, the stdlib
 manifest check, and a separate pinned-NumPy job
 that verifies vectors are reproducible (`generate_vectors.py --check`) and
 runs all verification scripts (`verify_existing_vectors.py`,
 `verify_integers_dtypes.py`, `verify_continuous.py`, `verify_sampling.py`,
 `verify_discrete.py`, `verify_extended.py`, `verify_bitgenerators.py`,
 `verify_legacy.py`, `verify_promotion.py`, `verify_array_semantics.py`,
-`verify_math_functions.py`).
+`verify_math_functions.py`, `verify_fft.py`, `verify_linalg.py`).
 
 ## Attribution
 
@@ -330,3 +437,19 @@ Matsumoto and Nishimura), `numpy/random/_generator.pyx`,
 `numpy/random/_bounded_integers.pyx.in` (integers, continuous, sampling,
 discrete, and legacy distributions), all distributed under permissive
 licenses (MIT/Apache-2.0/BSD-3-Clause notices in the upstream files).
+
+Phase 3–5 references: dtype/promotion and ufunc semantics from NumPy's
+`numpy/_core` (NEP 50 casting/promotion rules and ufunc loops), and the
+elementary math function contracts from `numpy/_core`/`numpy/lib` ufuncs
+(pure-Rust implementations). FFT wrappers, validation, `axis`/`n`/`s`/`norm`
+semantics and tolerance guidance follow NumPy 2.5.5
+`numpy/fft/_pocketfft.py` and its pocketfft backend
+(`numpy/fft/pocketfft/pocketfft_hdronly.h`, pocketfft by Martin Reinecke);
+the Rust backend is an independent mixed-radix implementation and is not
+derived from pocketfft code. Linear algebra operations and error contracts
+follow NumPy 2.5.5 `numpy/linalg/_linalg.py` and its LAPACK solver
+conventions (`gesv`/`getrf`/`getri`/`getrs`, Householder QR, Jacobi
+SVD/eigh, and `eig` complex QR iteration); the Rust routines are independent
+implementations with LAPACK-compatible sign/order flexibility rather than
+LAPACK source translations. NumPy, pocketfft, and LAPACK are distributed
+under permissive licenses (BSD-3-Clause; LAPACK's modified BSD license).

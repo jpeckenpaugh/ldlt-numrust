@@ -1,14 +1,47 @@
-//! `no_std` port of NumPy's `SeedSequence` and `PCG64` bit generator.
+//! `no_std`, `unsafe`-free, zero-external-dependency Rust port of core NumPy
+//! functionality, verified against pinned NumPy 2.5.5 oracle vectors.
 //!
-//! The crate uses only `core`: no allocator, no `std`, no external crates,
+//! The crate uses only `core` and workspace crates: no allocator (unless the
+//! optional `alloc` feature is enabled), no `std`, no external dependencies,
 //! and no `unsafe` code.
 //!
-//! The algorithms match NumPy 2.x:
+//! Implemented surface, controlled by Cargo features:
 //!
-//! * `SeedSequence` follows `numpy/random/bit_generator.pyx` (O'Neill's
-//!   `seed_seq` alternative, with NumPy's constants and mixing order).
-//! * `PCG64` follows `numpy/random/src/pcg64/pcg64.{h,c}`: PCG XSL RR 128/64
-//!   with NumPy's 128-bit multiplier and seeding procedure.
+//! * `random` (default): `SeedSequence`, the `PCG64`, `PCG64DXSM`, `MT19937`,
+//!   `Philox`, and `SFC64` bit generators, `Generator<B>` distributions
+//!   (integers, continuous, sampling, discrete, extended univariate, and
+//!   multivariate), legacy `RandomState`/`LegacyState`, and error types.
+//! * `core` (default): the 14 NumPy-compatible dtypes, `iinfo`/`finfo`
+//!   bounds, NEP 50 weak-scalar promotion, casting rules, and scalar
+//!   conversions, re-exported at the crate root (for example [`DType`],
+//!   [`promote`], [`can_cast`], and [`Scalar`]).
+//! * `array` (default, includes `core`): shapes, strides, views/mutable views,
+//!   slicing, basic indexing, broadcasting, reshape, transpose, assignment,
+//!   and `alloc`-gated `ArrayD`.
+//! * `ufunc` (default, includes `array` and `core`): arithmetic, comparison,
+//!   and logical ufuncs, reductions, sorting/searching, and `concat`/`stack`.
+//! * `math` (opt-in, module [`math`]): deterministic pure-Rust elementary
+//!   f64/f32 functions (31 unary, 14 binary) under a documented ULP policy.
+//! * `fft` (opt-in, includes `core` and `math`, module [`fft`]): caller-buffer
+//!   `fft`/`ifft`/`rfft`/`irfft`, `fft2`/`ifft2`, `fftn`/`ifftn`,
+//!   `fftshift`/`ifftshift`, and `fftfreq`/`rfftfreq` with NumPy-compatible
+//!   `axis`/`n`/`s`/`norm` and error contracts; transforms are compared within
+//!   `1e-12` relative/absolute tolerance to NumPy's pocketfft, while shifts and
+//!   frequencies are exact. The separate `numrust-fft` crate has an `alloc`
+//!   feature for `*_vec` convenience helpers.
+//! * `linalg` (opt-in, includes `core` and `math`, module [`linalg`]):
+//!   caller-buffer `solve`, `inv`, `det`, `slogdet`, `cholesky`, `qr`, `svd`,
+//!   `eig` (complex output for real matrices), `eigh`, `norm`, `matrix_power`,
+//!   `matmul`, `dot`, and `transpose` with exact NumPy error contracts;
+//!   verified within documented tolerances (f64 `1e-12`, f32 `1e-5`/`1e-6`,
+//!   ill-conditioned `1e-6`/`1e-8`) with algebraic invariants for
+//!   sign/order-ambiguous factorizations. Complex inputs and negative `i64`
+//!   matrix powers are not implemented.
+//!
+//! Algorithms match NumPy 2.x sources, including `numpy/random/bit_generator.pyx`
+//! (`SeedSequence`, O'Neill's `seed_seq` alternative), `numpy/random/src/pcg64/`
+//! (`PCG64`/`PCG64DXSM`), `numpy/random/_generator.pyx` and
+//! `distributions.c`, `numpy/fft/_pocketfft.py`, and `numpy/linalg/_linalg.py`.
 //!
 //! ```
 //! use numrust::{PCG64, SeedSequence};
@@ -17,16 +50,6 @@
 //! let mut rng = PCG64::from_seed_sequence(&ss);
 //! assert_eq!(rng.next_u64(), 0xa30febcfd9c2825f);
 //! ```
-//!
-//! Scope: this crate ports seeding, raw bit generation (`next_u64`,
-//! `next_u32`, state access, `advance`), and `Generator.integers(..., dtype=uint64)`
-//! bounded sampling (Lemire and masked paths). Other NumPy distributions are
-//! not included.
-//!
-//! With the default `core` feature, NumPy 2.5.5 dtype metadata, NEP 50
-//! promotion, casting rules, and scalar conversions from `numrust-core` are
-//! re-exported at the crate root (for example [`DType`], [`promote`],
-//! [`can_cast`], and [`Scalar`]).
 
 #![no_std]
 #![forbid(unsafe_code)]

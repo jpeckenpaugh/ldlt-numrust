@@ -41,7 +41,7 @@ jobs:
       - name: Test alloc feature
         run: cargo test --workspace --features alloc
 
-      - name: Test all features (including math)
+      - name: Test all features (including math, fft, linalg)
         run: cargo test --workspace --all-features
 
       - name: Check feature combinations
@@ -52,6 +52,9 @@ jobs:
           cargo check --no-default-features --features array
           cargo check --no-default-features --features ufunc
           cargo check --no-default-features --features math
+          cargo check --no-default-features --features fft
+          cargo check --no-default-features --features linalg
+          cargo check --no-default-features --features fft,linalg
           cargo check --no-default-features --features array,alloc
           cargo check --no-default-features --features core,array,ufunc
 
@@ -62,6 +65,9 @@ jobs:
           cargo check --target wasm32-unknown-unknown --no-default-features --features random
           cargo check --target wasm32-unknown-unknown --no-default-features --features core
           cargo check --target wasm32-unknown-unknown --no-default-features --features math
+          cargo check --target wasm32-unknown-unknown --no-default-features --features fft
+          cargo check --target wasm32-unknown-unknown --no-default-features --features linalg
+          cargo check --target wasm32-unknown-unknown --no-default-features --features fft,linalg
 
       - name: Check thumbv7em-none-eabi
         run: |
@@ -70,6 +76,9 @@ jobs:
           cargo check --target thumbv7em-none-eabi --no-default-features --features random
           cargo check --target thumbv7em-none-eabi --no-default-features --features core
           cargo check --target thumbv7em-none-eabi --no-default-features --features math
+          cargo check --target thumbv7em-none-eabi --no-default-features --features fft
+          cargo check --target thumbv7em-none-eabi --no-default-features --features linalg
+          cargo check --target thumbv7em-none-eabi --no-default-features --features fft,linalg
 
       - name: Verify forbid(unsafe_code)
         shell: bash
@@ -200,3 +209,9 @@ jobs:
 
       - name: Verify math function vectors
         run: python verify_math_functions.py
+
+      - name: Verify FFT vectors
+        run: python verify_fft.py
+
+      - name: Verify linear algebra vectors
+        run: python verify_linalg.py
