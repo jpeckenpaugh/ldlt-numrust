@@ -58,6 +58,24 @@ def verify_manifest(
             f"manifest={gen_info.get('sha256')} actual={actual_gen_hash}"
         )
 
+    aux_generators = manifest.get("auxiliary_generators", [])
+    if not isinstance(aux_generators, list):
+        raise ValueError("manifest 'auxiliary_generators' must be a list")
+    for aux in aux_generators:
+        if not isinstance(aux, dict) or "file" not in aux or "sha256" not in aux:
+            raise ValueError(
+                "manifest auxiliary generator entry missing file/sha256"
+            )
+        aux_path = generator_path.parent / aux["file"]
+        if not aux_path.is_file():
+            raise ValueError(f"auxiliary generator not found: {aux_path}")
+        actual_aux_hash = sha256_file(aux_path)
+        if aux["sha256"] != actual_aux_hash:
+            raise ValueError(
+                f"auxiliary generator checksum mismatch for {aux['file']}: "
+                f"manifest={aux['sha256']} actual={actual_aux_hash}"
+            )
+
     files = manifest.get("vector_files")
     if not isinstance(files, dict) or not files:
         raise ValueError("manifest missing non-empty 'vector_files'")

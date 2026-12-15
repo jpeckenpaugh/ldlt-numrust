@@ -7,9 +7,19 @@
   "platform_note": "informational; Darwin arm64",
   "generator": {
     "file": "generate_vectors.py",
-    "sha256": "5fc95a58f86bf8923ebe68032eb0428122f5576dac0b34ed8fcb1282b560224b"
+    "sha256": "9325fd35419d63ab8de53bd0fe04aab61bb0015b54d83dc23a401a35401aa73e"
   },
+  "auxiliary_generators": [
+    {
+      "file": "generate_semantics.py",
+      "sha256": "b0a03e0b634c5b8595c1722fc4b2e8dd4a26f9facd1e7981b461a219ccb953c2"
+    }
+  ],
   "vector_files": {
+    "array_semantics.json": {
+      "sha256": "7a163a84a3e593e7e13943aa5e0f9eb274e8f420d5b76328106edaca34ad1cd1",
+      "bytes": 585106
+    },
     "bitgenerators.json": {
       "sha256": "a6c069d89058f78cfc162b7ce1ebb4492500a9ba6e2dbf494140a1b768d025be",
       "bytes": 1233251
@@ -41,6 +51,10 @@
     "pcg64.json": {
       "sha256": "57e4765e31e753c16436df1d20a9567d9ed3deed765ae21e5ede3e3bd63583bf",
       "bytes": 2153
+    },
+    "promotion.json": {
+      "sha256": "bb3fa8e68b82c0b8ed4aec16a817bed28379b4caa4e18a4053acf3e3615d7f67",
+      "bytes": 688930
     },
     "sampling.json": {
       "sha256": "17aa7ec2e5584d3592821494576a851e9de8340cf9291bd44950c867046b1869",

@@ -23,6 +23,13 @@ from pathlib import Path
 
 import numpy as np
 
+from generate_semantics import (
+    gen_array_semantics_vectors,
+    gen_promotion_vectors,
+    render_array_semantics_summary,
+    render_promotion_summary,
+)
+
 HERE = Path(__file__).resolve().parent
 VECTORS_DIR = HERE / "vectors"
 MANIFEST_PATH = VECTORS_DIR / "manifest.json"
@@ -7919,6 +7926,8 @@ def generate_all() -> None:
     extended_obj, _ = gen_extended_vectors()
     bitgenerators_obj, _ = gen_bitgenerator_vectors()
     legacy_obj, _ = gen_legacy_vectors()
+    promotion_obj, _ = gen_promotion_vectors()
+    array_semantics_obj, _ = gen_array_semantics_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
@@ -7930,6 +7939,8 @@ def generate_all() -> None:
         "extended.json": extended_obj,
         "bitgenerators.json": bitgenerators_obj,
         "legacy.json": legacy_obj,
+        "promotion.json": promotion_obj,
+        "array_semantics.json": array_semantics_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -7961,6 +7972,14 @@ def generate_all() -> None:
         render_legacy_summary(legacy_obj),
         encoding="utf-8",
     )
+    (VECTORS_DIR / "PROMOTION.md").write_text(
+        render_promotion_summary(promotion_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "ARRAY_SEMANTICS.md").write_text(
+        render_array_semantics_summary(array_semantics_obj),
+        encoding="utf-8",
+    )
 
     vector_meta = {}
     for name in sorted(files):
@@ -7983,6 +8002,12 @@ def generate_all() -> None:
             "file": SCRIPT_PATH.name,
             "sha256": sha256_file(SCRIPT_PATH),
         },
+        "auxiliary_generators": [
+            {
+                "file": "generate_semantics.py",
+                "sha256": sha256_file(HERE / "generate_semantics.py"),
+            }
+        ],
         "vector_files": vector_meta,
     }
     write_json(MANIFEST_PATH, manifest)
