@@ -6,7 +6,8 @@ crates.io package: [`numrust`](https://crates.io/crates/numrust)
 A `no_std`, zero-dependency, `unsafe`-free Rust port of NumPy's
 `SeedSequence`, built-in bit generators (`PCG64`, `PCG64DXSM`, `MT19937`,
 `Philox`, `SFC64`), `Generator` sampling APIs (integers, continuous draws,
-sampling, and discrete distributions), and legacy MT19937-based `RandomState`.
+sampling, discrete, extended univariate and multivariate distributions),
+legacy MT19937-based `RandomState`, and core dtype/NEP 50 promotion semantics.
 
 ## Feasibility verdict
 
@@ -33,37 +34,50 @@ supplied:
 
 On the canonical oracle platform (macOS arm64, NumPy 2.5.5) the checked
 vectors match bit-for-bit across seeding, all bit generators, integer dtypes,
-continuous draws, sampling, and discrete distributions. Float evaluation
-policy: arithmetic-exact paths are matched exactly, while libm/FMA-dependent
-branches are documented with ULP tolerances for cross-platform portability.
-Legacy `RandomState` integer/state streams are exact; its `normal` and `gamma`
-float branches use a documented 18 ULP tolerance against the macOS arm64 NumPy
-libm reference.
+continuous draws, sampling, discrete distributions, and core dtype
+promotion/casting. Float evaluation policy: arithmetic-exact paths are matched
+exactly, while libm/FMA-dependent branches are documented with ULP tolerances
+for cross-platform portability. Legacy `RandomState` integer/state streams are
+exact; its `normal` and `gamma` float branches use a documented 18 ULP
+tolerance against the macOS arm64 NumPy libm reference. Extended univariate
+transcendentals and `dirichlet` use pure-Rust math helpers checked within a
+documented `1e-12` relative tolerance (zeros exact) while generator state
+streams stay exact; multinomial draws are exact integers. Multivariate-normal
+Cholesky outputs are bit-exact on 59 of 60 checked values (`1e-12` relative
+tolerance on the remaining one), and `eigh`/`svd` use a deterministic
+symmetric Jacobi factorizer with documented LAPACK sign/order deviations
+(random stream and state remain exact).
 
 ## Workspace layout
 
 - `numrust` (repository root): facade crate preserving the public
-  `numrust::{SeedSequence, PCG64, Generator, ...}` exports. Default features:
-  `random`; `no_std`, no external dependencies, no `unsafe`.
+  `numrust::{SeedSequence, PCG64, Generator, ...}` exports and re-exporting
+  `numrust_core` items. Default features: `random`, `core` (both optional);
+  `no_std`, no external dependencies, no `unsafe`.
 - `crates/numrust-random`: implementation of `SeedSequence` and spawning
   helpers, `BitGenerator` and the five built-in bit generators, `Generator`
-  (integers, continuous, sampling, discrete), legacy `RandomState`, and the
-  error types.
+  (integers, continuous, sampling, discrete, extended univariate and
+  multivariate distributions), legacy `RandomState`, and the error types.
+- `crates/numrust-core`: `no_std` core dtype system with 14 dtypes
+  (`bool`, `int8`–`int64`, `uint8`–`uint64`, `float16`/`float32`/`float64`,
+  `complex64`/`complex128`), `iinfo`/`finfo` bounds, NEP 50 weak-scalar
+  promotion, casting rules/conversions, and scalar conversion helpers.
 - `tools/numpy_oracle/`: offline Python/NumPy tooling that generates and
   verifies the checked-in reference vectors under
   `tools/numpy_oracle/vectors/` (NumPy 2.5.5), including the generator,
-  manifest checker, bit-generator/legacy verifiers, and per-surface
-  verification scripts. Python is not needed to build or test the Rust crates.
+  manifest checker, and per-surface verification scripts (including
+  `verify_promotion.py` and `verify_array_semantics.py`). Python is not needed
+  to build or test the Rust crates.
 
-## Compatibility matrix (v2)
+## Compatibility matrix (v3)
 
 Per `plan.md` scope tiers:
 
-| Tier | Area | Status (v2) |
+| Tier | Area | Status (v3) |
 |---|---|---|
-| 1 | Random: `SeedSequence`, bit generators, `Generator` distributions, legacy `RandomState` | **Implemented and tested:** `SeedSequence` with spawning helpers (`spawn`, `spawn_one`, `spawn_into`, `spawn_key`, `entropy_words`, `pool_size`, `n_children_spawned`, `set_n_children_spawned`, `from_words_with_children`, `entropy_complete`); all five built-in bit generators (`PCG64`, `PCG64DXSM`, `MT19937`, `Philox`, `SFC64`) via the extended `BitGenerator` trait (`next_double`, `supports_advance`) and `Generator<B>`; `Generator` with PCG64 for all integer dtypes (`uint8`–`uint64`, `int8`–`int64`, Lemire and masked); continuous draws (`random`, `uniform`, `standard_normal`, `normal`, `standard_exponential`, `exponential`, f64/f32 variants, `bytes`); sampling (`choice_*`, `random_interval`, `shuffle`, `shuffle_axis`, `permutation_range`, `permutation`, `permutation_axis`, `permuted`); discrete (`binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, plus scalar `_one` variants); legacy `RandomState`/`LegacyRandomState` with `LegacyState`, legacy seeding/state access, and legacy methods (`randint`, `random`, `rand`, `random_integers`, `choice`, `permutation`, `shuffle`, `bytes`, `normal`, `standard_normal`, `gamma`, `poisson`); and error types (`IntegerError`, `UniformError`, `ScaleError`, `SamplingError`, `DiscreteError`, `LegacySeedError`, `LegacyError`, `SpawnError`, `StateError`). **Remaining Tier 1:** extended distributions (`gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, `multinomial`, `dirichlet`, `multivariate_normal`; oracle vectors exist, Rust pending) and state serialization (plain-data state access exists; pickling-style serialization is out of scope). |
-| 2 | Array semantics: dtypes, casting/NEP 50 promotion, broadcasting, strides/views, indexing, ufuncs, reductions, sorting | **Planned** — no array implementation yet. |
-| 3 | Numeric heavyweights: math/special functions, FFT, linalg, multivariate distributions | **Planned** — optional, feature-gated crates with tolerance-based evals. |
+| 1 | Random: `SeedSequence`, bit generators, `Generator` distributions, legacy `RandomState` | **Implemented and tested:** `SeedSequence` with spawning helpers (`spawn`, `spawn_one`, `spawn_into`, `spawn_key`, `entropy_words`, `pool_size`, `n_children_spawned`, `set_n_children_spawned`, `from_words_with_children`, `entropy_complete`); all five built-in bit generators (`PCG64`, `PCG64DXSM`, `MT19937`, `Philox`, `SFC64`) via the extended `BitGenerator` trait (`next_double`, `supports_advance`) and `Generator<B>`; `Generator` with PCG64 for all integer dtypes (`uint8`–`uint64`, `int8`–`int64`, Lemire and masked); continuous draws (`random`, `uniform`, `standard_normal`, `normal`, `standard_exponential`, `exponential`, f64/f32 variants, `bytes`); sampling (`choice_*`, `random_interval`, `shuffle`, `shuffle_axis`, `permutation_range`, `permutation`, `permutation_axis`, `permuted`); discrete (`binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, plus scalar `_one` variants); extended univariate (`standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, plus `_one` variants); multivariate (`multinomial`, `dirichlet`, `multivariate_normal` with `cholesky`/`eigh`/`svd` symmetric-PSD paths); legacy `RandomState`/`LegacyRandomState` with `LegacyState`, legacy seeding/state access, and legacy methods (`randint`, `random`, `rand`, `random_integers`, `choice`, `permutation`, `shuffle`, `bytes`, `normal`, `standard_normal`, `gamma`, `poisson`); and error types (`IntegerError`, `UniformError`, `ScaleError`, `SamplingError`, `DiscreteError`, `ExtendedError`, `LegacySeedError`, `LegacyError`, `SpawnError`, `StateError`). State serialization: plain-data state access exists for generators and legacy state; pickling-style serialization is out of scope. |
+| 2 | Array semantics: dtypes, casting/NEP 50 promotion, broadcasting, strides/views, indexing, ufuncs, reductions, sorting | **In progress:** dtype system implemented and oracle-tested via `numrust-core` (14 dtypes including `float16` and complex, bounds, NEP 50 promotion, casting, scalar conversion). Array containers, strides/views, indexing, ufuncs, reductions, and sorting are pending. |
+| 3 | Numeric heavyweights: math/special functions, FFT, general linalg | **Planned** — optional, feature-gated crates with tolerance-based evals. |
 | 4 | Object/string/datetime dtypes, `.npy` I/O, printing/repr, masked arrays, OS entropy, Python interop | **Out of scope** — documented non-goals. |
 
 ## Scope
@@ -103,16 +117,29 @@ Included:
 - Discrete: `binomial`, `poisson`, `geometric`, `negative_binomial`,
   `hypergeometric`, `logseries`, scalar `_one` variants, and `DiscreteError`
   contracts.
+- Extended univariate: `standard_gamma`, `gamma`, `beta`, `chisquare`, `f`,
+  `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`,
+  `laplace`, `triangular` (slice and scalar `_one` variants) with
+  `ExtendedError` contracts; outputs use deterministic pure-Rust math helpers
+  verified within a documented `1e-12` relative tolerance while stream state
+  is exact.
+- Multivariate: `multinomial` (exact integer draws), `dirichlet`, and
+  `multivariate_normal` (caller-provided scratch, `cholesky`/`eigh`/`svd`
+  symmetric-PSD factorization paths, `CheckValid` modes) with documented
+  tolerance/LAPACK sign-order deviations for `eigh`/`svd`.
+- Core dtype layer via the optional `core` feature (`numrust-core`, enabled by
+  default): 14 dtypes (`bool`, `int8`–`int64`, `uint8`–`uint64`, `float16`,
+  `float32`, `float64`, `complex64`, `complex128`), exact `iinfo`/`finfo`
+  bounds, NEP 50 weak-scalar and strong promotion, casting modes and scalar
+  conversions, and scalar wrapper types.
 
 Not included (planned or documented non-goals):
 
-- Extended distributions (`gamma`, `beta`, `chisquare`, `f`, `standard_t`,
-  `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`,
-  `triangular`, `multinomial`, `dirichlet`, `multivariate_normal`); oracle
-  vectors exist, but the Rust implementation is pending.
 - Pickling-style state serialization (plain-data state access and
-  restore via `LegacyState`/`from_state` are included).
-- NumPy array/container semantics and ndarray abstractions; methods operate on
+  restore via `LegacyState`/`from_state` are included; serialization is out of
+  scope).
+- NumPy array containers, strides/views, indexing, ufuncs, reductions, and
+  sorting (pending); distribution and dtype methods operate on
   caller-provided slices or return scalars.
 - Random entropy from the OS (`SeedSequence()` with `entropy=None`); `no_std`
   callers must supply entropy.
@@ -146,6 +173,7 @@ assert_eq!(PCG64::from_seed_sequence(&ss).next_u64(), 0xa30febcfd9c2825f);
 cargo test --workspace
 cargo check --no-default-features
 cargo check --no-default-features --features random
+cargo check --no-default-features --features core
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --target wasm32-unknown-unknown
@@ -155,13 +183,23 @@ python3 tools/numpy_oracle/check_manifest.py
 
 The library itself is `#![no_std]`, forbids `unsafe`, and has no
 non-workspace dependencies under default features; tests use the normal Rust
-test harness. Test vectors in `tests/numpy_vectors.rs`, the
-`tests/generator_*.rs` suites, `tests/generator_bitgenerators.rs`, and
-`tests/legacy_randomstate.rs` (with helpers under `tests/support/`) match the
-generated NumPy 2.5.5 reference vectors under `tools/numpy_oracle/vectors/`.
+test harness. The facade's default features are `random` and `core`; either
+can be selected alone for `no_std`/no-allocator builds.
+Test vectors in `tests/numpy_vectors.rs`, the `tests/generator_*.rs` suites
+(including `generator_extended.rs` for extended univariate and multivariate
+draws), `tests/generator_bitgenerators.rs`, and `tests/legacy_randomstate.rs`
+(with helpers under `tests/support/`) match the generated NumPy 2.5.5
+reference vectors under `tools/numpy_oracle/vectors/`. `numrust-core` has its
+own oracle tests under `crates/numrust-core/tests/` for promotion, casting,
+scalars, and bounds.
 Legacy `normal`/`gamma` float comparisons use a documented 18 ULP tolerance
 against the macOS arm64 NumPy libm reference; integer and state streams are
-exact.
+exact. Extended univariate transcendentals and `dirichlet` use a documented
+`1e-12` relative tolerance (zeros exact) with exact stream state; multinomial
+is exact. `multivariate_normal` `cholesky` is bit-exact on 59 of 60 checked
+values (`1e-12` relative tolerance on the last); `eigh`/`svd` verify covariance
+reconstruction and canonical-vector agreement where LAPACK eigenvector signs
+match, using a deterministic Jacobi factorizer.
 
 ### Oracle tooling
 
@@ -181,11 +219,17 @@ cd tools/numpy_oracle
 .venv/bin/python verify_extended.py
 .venv/bin/python verify_bitgenerators.py
 .venv/bin/python verify_legacy.py
+.venv/bin/python verify_promotion.py
+.venv/bin/python verify_array_semantics.py
 ```
 
 `verify_bitgenerators.py` checks `vectors/bitgenerators.json` across
 `PCG64`, `PCG64DXSM`, `MT19937`, `Philox`, and `SFC64`; `verify_legacy.py`
-checks `vectors/legacy.json` for legacy `RandomState`.
+checks `vectors/legacy.json` for legacy `RandomState`. Phase 3 oracle
+verifiers `verify_promotion.py` and `verify_array_semantics.py` check
+`vectors/promotion.json` (dtype bounds, NEP 50 promotion, casting, scalar
+conversion) and `vectors/array_semantics.json` (broadcasting, ufuncs, indexing,
+reductions, sorting, concatenate/stack) against pinned NumPy 2.5.5.
 `check_manifest.py` uses only the Python standard library and verifies the
 generator hash, vector checksums/sizes, and that no vector files are missing or
 unlisted.
@@ -194,13 +238,14 @@ unlisted.
 
 `.github/workflows/ci.yml` runs format and Clippy checks, `cargo test
 --workspace`, default/feature/target builds (`--no-default-features`, `random`,
-`wasm32-unknown-unknown`, `thumbv7em-none-eabi`), the `forbid(unsafe_code)` and
-default-feature dependency audits, the stdlib manifest check, and a separate
-pinned-NumPy job that verifies vectors are reproducible
-(`generate_vectors.py --check`) and runs all verification scripts
-(`verify_existing_vectors.py`, `verify_integers_dtypes.py`,
+`core`, `wasm32-unknown-unknown`, `thumbv7em-none-eabi`, including `core`-only
+checks), the `forbid(unsafe_code)` and default-feature dependency audits, the
+stdlib manifest check, and a separate pinned-NumPy job that verifies vectors
+are reproducible (`generate_vectors.py --check`) and runs all verification
+scripts (`verify_existing_vectors.py`, `verify_integers_dtypes.py`,
 `verify_continuous.py`, `verify_sampling.py`, `verify_discrete.py`,
-`verify_extended.py`, `verify_bitgenerators.py`, `verify_legacy.py`).
+`verify_extended.py`, `verify_bitgenerators.py`, `verify_legacy.py`,
+`verify_promotion.py`, `verify_array_semantics.py`).
 
 ## Attribution
 
