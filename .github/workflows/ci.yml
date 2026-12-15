@@ -32,11 +32,17 @@ jobs:
       - name: Clippy with alloc
         run: cargo clippy --workspace --all-targets --features alloc -- -D warnings
 
+      - name: Clippy with all features
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
       - name: Test default features
         run: cargo test --workspace
 
       - name: Test alloc feature
         run: cargo test --workspace --features alloc
+
+      - name: Test all features (including math)
+        run: cargo test --workspace --all-features
 
       - name: Check feature combinations
         run: |
@@ -45,6 +51,7 @@ jobs:
           cargo check --no-default-features --features core
           cargo check --no-default-features --features array
           cargo check --no-default-features --features ufunc
+          cargo check --no-default-features --features math
           cargo check --no-default-features --features array,alloc
           cargo check --no-default-features --features core,array,ufunc
 
@@ -54,6 +61,7 @@ jobs:
           cargo check --target wasm32-unknown-unknown --no-default-features
           cargo check --target wasm32-unknown-unknown --no-default-features --features random
           cargo check --target wasm32-unknown-unknown --no-default-features --features core
+          cargo check --target wasm32-unknown-unknown --no-default-features --features math
 
       - name: Check thumbv7em-none-eabi
         run: |
@@ -61,6 +69,7 @@ jobs:
           cargo check --target thumbv7em-none-eabi --no-default-features
           cargo check --target thumbv7em-none-eabi --no-default-features --features random
           cargo check --target thumbv7em-none-eabi --no-default-features --features core
+          cargo check --target thumbv7em-none-eabi --no-default-features --features math
 
       - name: Verify forbid(unsafe_code)
         shell: bash

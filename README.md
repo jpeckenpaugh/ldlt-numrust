@@ -8,8 +8,9 @@ A `no_std`, zero-dependency, `unsafe`-free Rust port of NumPy's
 `Philox`, `SFC64`), `Generator` sampling APIs (integers, continuous draws,
 sampling, discrete, extended univariate and multivariate distributions),
 legacy MT19937-based `RandomState`, core dtype/NEP 50 promotion semantics,
-and `no_std` array containers/views/ufuncs/reductions/sorting (with an optional
-`alloc` feature for dynamic-dimensional arrays).
+`no_std` array containers/views/ufuncs/reductions/sorting (with an optional
+`alloc` feature for dynamic-dimensional arrays), and deterministic pure-Rust
+elementary math functions (with an opt-in `math` feature).
 
 ## Feasibility verdict
 
@@ -57,8 +58,10 @@ symmetric Jacobi factorizer with documented LAPACK sign/order deviations
   `numrust_core`, `numrust_array`, and `numrust_ufunc` items. Default features:
   `random`, `core`, `array`, `ufunc` (all optional); `ufunc` includes `array`
   and `core`, `array` includes `core`; `alloc` forwards to
-  `numrust-array?/alloc` and enables `ArrayD`. `no_std`, no external
-  dependencies, no `unsafe`.
+  `numrust-array?/alloc` and enables `ArrayD`. The opt-in `math` feature
+  forwards to `numrust-math` and exposes it as the `numrust::math` module
+  (module path avoids collisions with ufunc facade names such as `power`).
+  `no_std`, no external dependencies, no `unsafe`.
 - `crates/numrust-random`: implementation of `SeedSequence` and spawning
   helpers, `BitGenerator` and the five built-in bit generators, `Generator`
   (integers, continuous, sampling, discrete, extended univariate and
@@ -75,6 +78,11 @@ symmetric Jacobi factorizer with documented LAPACK sign/order deviations
   `mean`, `var`, `std`, `argmin`, `argmax`, `any`, `all`,
   `count_nonzero`), sorting/searching (`sort`, `argsort`, `unique`), and
   `concat`/`stack`.
+- `crates/numrust-math`: deterministic pure-Rust `no_std` elementary math
+  functions (31 unary, 14 binary f64/f32 operations) matching NumPy 2.5.5
+  math ufunc semantics, including Payne-Hanek argument reduction for huge trig
+  inputs up to `1e300`. Features: `default = []`; `std` and reserved/no-op
+  `platform-libm` do not change the verified pure-Rust numerical path.
 - `tools/numpy_oracle/`: offline Python/NumPy tooling that generates and
   verifies the checked-in reference vectors under
   `tools/numpy_oracle/vectors/` (NumPy 2.5.5), including the generator,
@@ -83,15 +91,15 @@ symmetric Jacobi factorizer with documented LAPACK sign/order deviations
   `verify_math_functions.py`). Python is not needed to build or test the Rust
   crates.
 
-## Compatibility matrix (v4)
+## Compatibility matrix (v5)
 
 Per `plan.md` scope tiers:
 
-| Tier | Area | Status (v3) |
+| Tier | Area | Status (v5) |
 |---|---|---|
 | 1 | Random: `SeedSequence`, bit generators, `Generator` distributions, legacy `RandomState` | **Implemented and tested:** `SeedSequence` with spawning helpers (`spawn`, `spawn_one`, `spawn_into`, `spawn_key`, `entropy_words`, `pool_size`, `n_children_spawned`, `set_n_children_spawned`, `from_words_with_children`, `entropy_complete`); all five built-in bit generators (`PCG64`, `PCG64DXSM`, `MT19937`, `Philox`, `SFC64`) via the extended `BitGenerator` trait (`next_double`, `supports_advance`) and `Generator<B>`; `Generator` with PCG64 for all integer dtypes (`uint8`–`uint64`, `int8`–`int64`, Lemire and masked); continuous draws (`random`, `uniform`, `standard_normal`, `normal`, `standard_exponential`, `exponential`, f64/f32 variants, `bytes`); sampling (`choice_*`, `random_interval`, `shuffle`, `shuffle_axis`, `permutation_range`, `permutation`, `permutation_axis`, `permuted`); discrete (`binomial`, `poisson`, `geometric`, `negative_binomial`, `hypergeometric`, `logseries`, plus scalar `_one` variants); extended univariate (`standard_gamma`, `gamma`, `beta`, `chisquare`, `f`, `standard_t`, `lognormal`, `logistic`, `weibull`, `pareto`, `rayleigh`, `laplace`, `triangular`, plus `_one` variants); multivariate (`multinomial`, `dirichlet`, `multivariate_normal` with `cholesky`/`eigh`/`svd` symmetric-PSD paths); legacy `RandomState`/`LegacyRandomState` with `LegacyState`, legacy seeding/state access, and legacy methods (`randint`, `random`, `rand`, `random_integers`, `choice`, `permutation`, `shuffle`, `bytes`, `normal`, `standard_normal`, `gamma`, `poisson`); and error types (`IntegerError`, `UniformError`, `ScaleError`, `SamplingError`, `DiscreteError`, `ExtendedError`, `LegacySeedError`, `LegacyError`, `SpawnError`, `StateError`). State serialization: plain-data state access exists for generators and legacy state; pickling-style serialization is out of scope. |
 | 2 | Array semantics: dtypes, casting/NEP 50 promotion, broadcasting, strides/views, indexing, ufuncs, reductions, sorting | **Implemented and tested (core surface):** dtype system (`numrust-core`, 14 dtypes including `float16`/complex, bounds, NEP 50 promotion, casting, scalar conversion); `numrust-array` shapes/strides/views, slicing, basic indexing, broadcasting, reshape, transpose, and assignment, plus `alloc`-gated `ArrayD`; `numrust-ufunc` arithmetic/comparison/logical ufuncs, reductions (`sum`, `prod`, `min`, `max`, `mean`, `var`, `std`, `argmin`, `argmax`, `any`, `all`, `count_nonzero`), sort/argsort/unique, and concat/stack. **Deferred/remaining:** fancy indexing (integer-array and boolean masks); general introsort tie behavior outside pinned vectors; pairwise summation parity for large arrays; optional broader ufunc math/special coverage. |
-| 3 | Numeric heavyweights: math/special functions, FFT, general linalg | **In progress:** elementary math-function oracle (`verify_math_functions.py`, `vectors/math_functions.json`) is ready; `numrust-math` implementation is pending. Multivariate distributions (including MVN `cholesky`/`eigh`/`svd` internal linalg) are done under `random`. FFT and general linalg are pending/partial (only MVN's internal linalg exists). |
+| 3 | Numeric heavyweights: math/special functions, FFT, general linalg | **Implemented and tested (elementary math):** opt-in `numrust-math` crate (facade module `numrust::math`, feature `math`) provides 31 unary and 14 binary no_std pure-Rust f64/f32 elementary functions matching all 4,863 math-function oracle cases within the documented ULP policy (exact for `abs`/`sign`/rounding/`sqrt`/selection/`copysign`, `<= 1 ULP` for `deg2rad`/`rad2deg`, `<= 4 ULP` for transcendentals; NaN payload/sign and RuntimeWarnings not modeled). Multivariate distributions (including MVN `cholesky`/`eigh`/`svd` internal linalg) are done under `random`. Special functions are not separately exposed by NumPy 2.5.5 (`erf`/`gamma` absent); FFT and general linalg remain pending (only MVN's internal linalg exists). |
 | 4 | Object/string/datetime dtypes, `.npy` I/O, printing/repr, masked arrays, OS entropy, Python interop | **Out of scope** — documented non-goals. |
 
 ## Scope
@@ -156,6 +164,12 @@ Included:
   `argmin`, `argmax`, `any`, `all`, `count_nonzero`; sorting/`argsort`/
   `unique`; `concat`/`stack`. Default features enable `random`, `core`,
   `array`, and `ufunc`; `alloc` enables `ArrayD` and is tested.
+- Math layer via the optional `math` feature (`numrust-math`, not enabled by
+  default, exposes `numrust::math`): 31 unary and 14 binary f64/f32 elementary
+  functions matching NumPy 2.5.5 math ufunc semantics, checked against all
+  4,863 oracle cases with exact IEEE/special-value contracts. `no_std` and
+  dependency-free; `std` and reserved `platform-libm` features do not alter
+  the deterministic pure-Rust backend.
 
 Not included (planned or documented non-goals):
 
@@ -166,8 +180,9 @@ Not included (planned or documented non-goals):
   general introsort tie ordering outside pinned vectors, pairwise summation
   parity for large arrays, and broader ufunc math/special coverage remain
   optional/deferred.
-- `numrust-math` (elementary/special math functions), FFT, and general
-  linalg are pending/partial; only multivariate-normal internal linalg exists.
+- Special functions, FFT, and general linalg remain out of scope/pending;
+  NumPy 2.5.5 exposes no general special-function ufuncs (`erf`/`gamma`
+  absent), and only multivariate-normal internal linalg exists.
 - Random entropy from the OS (`SeedSequence()` with `entropy=None`); `no_std`
   callers must supply entropy.
 
@@ -199,17 +214,21 @@ assert_eq!(PCG64::from_seed_sequence(&ss).next_u64(), 0xa30febcfd9c2825f);
 ```sh
 cargo test --workspace
 cargo test --workspace --features alloc
+cargo test --workspace --all-features
+cargo test --workspace --features math
 cargo check --no-default-features
 cargo check --no-default-features --features random
 cargo check --no-default-features --features core
 cargo check --no-default-features --features array
 cargo check --no-default-features --features ufunc
+cargo check --no-default-features --features math
 cargo check --no-default-features --features array,alloc
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --features alloc -- -D warnings
-cargo check --target wasm32-unknown-unknown
-cargo check --target thumbv7em-none-eabi
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo check --target wasm32-unknown-unknown --no-default-features --features math
+cargo check --target thumbv7em-none-eabi --no-default-features --features math
 python3 tools/numpy_oracle/check_manifest.py
 ```
 
@@ -228,6 +247,13 @@ scalars, and bounds; `numrust-array` and `numrust-ufunc` have tests for
 shape/view behavior, allocation-gated arrays, and oracle-checked array
 semantics (`crates/numrust-array/tests/`, `crates/numrust-ufunc/tests/`),
 with facade smoke tests in `tests/array_facade.rs` and `tests/ufunc_facade.rs`.
+`numrust-math` has crate oracle tests in
+`crates/numrust-math/tests/oracle_math_functions.rs` (all 4,863 cases),
+edge-behavior checks in `edge_behavior.rs`, and a facade feature test in
+`tests/math_facade.rs`. Math accuracy policy: exact for `abs`/`sign`/rounding/
+`sqrt`/selection/`copysign`; `<= 1 ULP` for `deg2rad`/`rad2deg`; `<= 4 ULP`
+for transcendentals and modular functions; NaN payload/sign bits and
+RuntimeWarnings are not modeled.
 Legacy `normal`/`gamma` float comparisons use a documented 18 ULP tolerance
 against the macOS arm64 NumPy libm reference; integer and state streams are
 exact. Extended univariate transcendentals and `dirichlet` use a documented
@@ -267,21 +293,23 @@ verifiers `verify_promotion.py` and `verify_array_semantics.py` check
 `vectors/promotion.json` (dtype bounds, NEP 50 promotion, casting, scalar
 conversion) and `vectors/array_semantics.json` (broadcasting, ufuncs, indexing,
 reductions, sorting, concatenate/stack) against pinned NumPy 2.5.5.
-`verify_math_functions.py` checks `vectors/math_functions.json`, the Phase 4
-prep oracle for elementary unary/binary float64/float32 ufuncs, special inputs,
-dtypes, warnings, and bit-exact outputs (plus the rendered math summary).
+`verify_math_functions.py` checks `vectors/math_functions.json`, the oracle
+for elementary unary/binary float64/float32 ufuncs, special inputs, dtypes,
+warnings, and outputs under the documented ULP tolerances (plus the rendered
+math summary).
 `check_manifest.py` uses only the Python standard library and verifies the
 generator hash, vector checksums/sizes, and that no vector files are missing or
 unlisted.
 
 ### CI
 
-`.github/workflows/ci.yml` runs format and Clippy checks (default and
-`alloc`), `cargo test --workspace` and `cargo test --workspace --features
-alloc`, default/feature/target builds (`--no-default-features`, `random`,
-`core`, `array`, `ufunc`, `array,alloc`, plus `wasm32-unknown-unknown` and
-`thumbv7em-none-eabi` checks), the `forbid(unsafe_code)` and default-feature
-dependency audits, the stdlib manifest check, and a separate pinned-NumPy job
+`.github/workflows/ci.yml` runs format and Clippy checks (default, `alloc`,
+and `--all-features`), `cargo test --workspace` (default, `alloc`, and
+`--all-features`), default/feature/target builds (`--no-default-features`,
+`random`, `core`, `array`, `ufunc`, `math`, `array,alloc`, plus
+`wasm32-unknown-unknown` and `thumbv7em-none-eabi` checks including `math`),
+the `forbid(unsafe_code)` and default-feature dependency audits, the stdlib
+manifest check, and a separate pinned-NumPy job
 that verifies vectors are reproducible (`generate_vectors.py --check`) and
 runs all verification scripts (`verify_existing_vectors.py`,
 `verify_integers_dtypes.py`, `verify_continuous.py`, `verify_sampling.py`,
