@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/numrust-core", "crates/numrust-array", "crates/numrust-random"]
+members = ["crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random"]
 resolver = "2"
 
 [package]
@@ -20,13 +20,15 @@ name = "numrust"
 path = "src/lib.rs"
 
 [features]
-default = ["random", "core", "array"]
+default = ["random", "core", "array", "ufunc"]
 random = ["dep:numrust-random"]
 core = ["dep:numrust-core"]
 array = ["dep:numrust-array", "core"]
+ufunc = ["dep:numrust-ufunc", "array", "core"]
 alloc = ["numrust-array?/alloc"]
 
 [dependencies]
 numrust-random = { version = "0.1.0", path = "crates/numrust-random", optional = true }
 numrust-core = { version = "0.1.0", path = "crates/numrust-core", optional = true }
 numrust-array = { version = "0.1.0", path = "crates/numrust-array", optional = true }
+numrust-ufunc = { version = "0.1.0", path = "crates/numrust-ufunc", optional = true }

@@ -1,0 +1,20 @@
+[package]
+name = "numrust-ufunc"
+version = "0.1.0"
+edition = "2021"
+description = "no_std NumPy 2.5.5 broadcasting ufuncs, reductions, sorting, unique, and concatenate/stack"
+license = "MIT"
+repository = "https://github.com/jpeckenpaugh/ldlt-numrust"
+homepage = "https://github.com/jpeckenpaugh/ldlt-numrust"
+documentation = "https://docs.rs/numrust-ufunc"
+readme = "../../README.md"
+keywords = ["numpy", "ufunc", "reduction", "sorting", "no-std"]
+categories = ["no-std", "science"]
+
+[lib]
+name = "numrust_ufunc"
+path = "src/lib.rs"
+
+[dependencies]
+numrust-core = { version = "0.1.0", path = "../numrust-core" }
+numrust-array = { version = "0.1.0", path = "../numrust-array" }
