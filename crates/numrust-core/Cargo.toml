@@ -1,0 +1,18 @@
+[package]
+name = "numrust-core"
+version = "0.1.0"
+edition = "2021"
+description = "no_std NumPy 2.5.5 dtype, NEP 50 promotion, casting, and scalar conversion core"
+license = "MIT"
+repository = "https://github.com/jpeckenpaugh/ldlt-numrust"
+homepage = "https://github.com/jpeckenpaugh/ldlt-numrust"
+documentation = "https://docs.rs/numrust-core"
+readme = "../../README.md"
+keywords = ["numpy", "dtype", "nep50", "casting", "no-std"]
+categories = ["no-std", "science"]
+
+[lib]
+name = "numrust_core"
+path = "src/lib.rs"
+
+[dependencies]

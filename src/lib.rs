@@ -22,9 +22,17 @@
 //! `next_u32`, state access, `advance`), and `Generator.integers(..., dtype=uint64)`
 //! bounded sampling (Lemire and masked paths). Other NumPy distributions are
 //! not included.
+//!
+//! With the default `core` feature, NumPy 2.5.5 dtype metadata, NEP 50
+//! promotion, casting rules, and scalar conversions from `numrust-core` are
+//! re-exported at the crate root (for example [`DType`], [`promote`],
+//! [`can_cast`], and [`Scalar`]).
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+#[cfg(feature = "core")]
+pub use numrust_core::*;
 
 #[cfg(feature = "random")]
 pub use numrust_random::{
