@@ -55,10 +55,15 @@ This writes deterministic JSON files plus `vectors/manifest.json`:
 | `vectors/ARRAY_SEMANTICS.md` | Human-readable array-semantics coverage, ufunc/indexing/reduction/sorting/concat semantics, reference files, and exactness/tolerance caveats (not part of the checksummed manifest) |
 | `vectors/math_functions.json` | Phase 4 math oracle vectors: 31 unary and 14 binary float64/float32 ufuncs (`exp`…`square`; `power`, `float_power`, `hypot`, `arctan2`, `maximum`/`minimum`/`fmax`/`fmin`, `copysign`, `remainder`/`mod`, `divmod` pair, `logaddexp`/`logaddexp2`), special inputs (+0, -0, ±1, ±0.5, 2, 10, 1e-8, 1e8, ±subnormal, pi, e, ±inf, nan), explicit domain edges, deterministic seeded grids, exact IEEE input/output bit hex, output dtype, captured warnings, per-function complexity/domain/libm metadata, tolerance policy, and special-function availability probes |
 | `vectors/MATH_FUNCTIONS.md` | Human-readable math-function coverage, encoding, special-value table, tolerance/exactness policy, per-function complexity/domain/libm caveats, NaN/signed-zero/warning notes, and reference files (not part of the checksummed manifest) |
+| `vectors/fft.json` | Phase 5 FFT oracle vectors: `np.fft.fft`, `ifft`, `rfft`, `irfft`, `fft2`, `ifft2`, `fftn`, `ifftn`, `fftshift`, `ifftshift`, `fftfreq`, `rfftfreq`; fixed deterministic real/complex inputs at lengths 1,2,3,4,5,7,8,15,16,17,32,100 and 2D shapes (2,3),(4,4),(3,5), arbitrary `n=3/5/7` truncation/padding, `norm='backward'/'forward'/'ortho'`, axis choices, 3D cases, exact IEEE hex real/complex pairs, and exact error contracts |
+| `vectors/FFT.md` | Human-readable FFT coverage, hex encoding, norm/axis/error-contract notes, tolerance and pocketfft-vs-Rust-backend caveats, and reference files (not part of the checksummed manifest) |
+| `vectors/linalg.json` | Phase 5 linear algebra oracle vectors: `solve`, `inv`, `det`, `slogdet`, `cholesky` (lower/upper), `qr` (reduced/complete), `svd` (full_matrices false/true and values-only), `eig`, `eigh` (UPLO L/U), `norm` (vector/matrix ords 1,2,inf,-1,-inf,fro,nuc,None), `matrix_power`, `matmul`/`@`/`dot`, `transpose`; deterministic 1x1–4x4, non-square, identity, diagonal, SPD, symmetric indefinite, singular/rank-deficient, ill-conditioned, empty, float64/float32/int fixtures; exact IEEE hex and per-case tolerance/invariant metadata plus exact error contracts |
+| `vectors/LINALG.md` | Human-readable linalg coverage, encoding, float64/float32/ill-conditioned tolerance policy, LAPACK sign/order invariant-verification guidance, branch/error notes, and reference files (not part of the checksummed manifest) |
 
 The manifest records the NumPy version, informational Python/platform
 metadata, the generator scripts' SHA-256 hashes (`generate_vectors.py` plus
-`generate_semantics.py`), and the SHA-256/size of every vector file.
+auxiliary `generate_semantics.py` and `generate_fft_linalg.py`), and the
+SHA-256/size of every vector file.
 
 Lemire vectors come from the public
 `np.random.default_rng(seed).integers(..., dtype=np.uint64)` API and are
@@ -354,6 +359,38 @@ and no `np.special` module (and `scipy` is not in the pinned environment);
 special-function vectors are absent (0 cases) rather than approximated. See
 `vectors/MATH_FUNCTIONS.md` for the full tables and caveats.
 
+For `fft.json`, all transform/frequency cases are grouped by operation with
+exact input array records and JSON-normalized kwargs. Real arrays store
+fixed-width big-endian IEEE-754 hex (`0x` + 16 nibbles float64, 8 float32);
+complex arrays store C-order `{"re": hex, "im": hex}` pairs. Coverage spans
+all lengths 1,2,3,4,5,7,8,15,16,17,32,100 (real and complex), 2D shapes
+(2,3),(4,4),(3,5), explicit `n=3/5/7` truncation/padding for
+fft/ifft/rfft/irfft (plus odd-length `irfft` default-`n` cases and length-1
+requiring explicit `n=1`), all three norm modes, axis choices, 3D fftn/ifftn,
+fftshift/ifftshift axes, and fftfreq/rfftfreq sample spacings. NumPy 2.5.5
+pocketfft is replayed bit-exactly by `verify_fft.py`; alternate Rust DFT/
+Cooley-Tukey/Bluestein backends should use the documented ~1e-12 relative
+tolerance (few ULP * log n) for general inputs, while length-1/impulse/
+constant/alternating special patterns are exact and length-0 transforms are
+error contracts. See `vectors/FFT.md`.
+
+For `linalg.json`, all array values are exact IEEE hex (integers use decimal
+`encoding: "int"`), with scalar results stored as 0-d array records.
+Operations cover solve/inv/det/slogdet/cholesky/qr/svd/eig/eigh/norm/
+matrix_power/matmul/@/dot/transpose across small deterministic float64,
+float32, and int64 fixtures (including 1x1–4x4, non-square, identity,
+diagonal, SPD, symmetric indefinite, rotation/complex-eigenvalue,
+singular/rank-deficient, ill-conditioned diagonal and Hilbert, and empty
+shapes). `solve`/`inv`/`det`/`slogdet`/`cholesky`/`norm`/`matrix_power`/
+`matmul`/`dot`/`transpose` store unique numeric outputs with per-case
+tolerances (rtol 1e-12/atol 1e-12 float64, rtol 1e-5/atol 1e-6 float32,
+rtol 1e-6/atol 1e-8 ill-conditioned); `qr`/`svd`/`eig`/`eigh` are marked
+`*_invariants` and verified by algebraic invariants (A=QR, U S Vh=A,
+A V = V diag(w), orthonormality, descending/ascending spectral order)
+because LAPACK sign/order conventions are platform-dependent. Exact
+exception class/message contracts cover singular/indefinite/non-square/1D/
+shape/order/axes error branches. See `vectors/LINALG.md`.
+
 ## Verify manifest and checksums
 
 ```sh
@@ -471,4 +508,23 @@ and MATH_FUNCTIONS.md sync):
 
 ```sh
 .venv/bin/python verify_math_functions.py
+```
+
+Verify the FFT oracle vectors against the pinned Python/NumPy oracle
+(schema/coverage checks, exact IEEE hex input roundtrips, replay of all
+transform/frequency cases through `np.fft` with exact output bits, exact
+error contracts, and FFT.md sync):
+
+```sh
+.venv/bin/python verify_fft.py
+```
+
+Verify the linear algebra oracle vectors against the pinned Python/NumPy
+oracle (schema/coverage checks, exact IEEE hex input roundtrips, replay of
+unique-output operations within stored tolerances, QR/SVD/eig/eigh invariant
+checks on stored and replayed decompositions, spectral-value comparisons,
+exact error contracts, and LINALG.md sync):
+
+```sh
+.venv/bin/python verify_linalg.py
 ```

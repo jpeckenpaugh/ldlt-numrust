@@ -30,6 +30,12 @@ from generate_semantics import (
     render_array_semantics_summary,
     render_promotion_summary,
 )
+from generate_fft_linalg import (
+    gen_fft_vectors,
+    gen_linalg_vectors,
+    render_fft_summary,
+    render_linalg_summary,
+)
 
 HERE = Path(__file__).resolve().parent
 VECTORS_DIR = HERE / "vectors"
@@ -9459,6 +9465,8 @@ def generate_all() -> None:
     promotion_obj, _ = gen_promotion_vectors()
     array_semantics_obj, _ = gen_array_semantics_vectors()
     math_functions_obj = gen_math_functions_vectors()
+    fft_obj = gen_fft_vectors()
+    linalg_obj = gen_linalg_vectors()
     files = {
         "seed_sequence.json": gen_seed_sequence_vectors(),
         "pcg64.json": gen_pcg64_vectors(),
@@ -9473,6 +9481,8 @@ def generate_all() -> None:
         "promotion.json": promotion_obj,
         "array_semantics.json": array_semantics_obj,
         "math_functions.json": math_functions_obj,
+        "fft.json": fft_obj,
+        "linalg.json": linalg_obj,
     }
     for name, obj in files.items():
         write_json(VECTORS_DIR / name, obj)
@@ -9516,6 +9526,14 @@ def generate_all() -> None:
         render_math_functions_summary(math_functions_obj),
         encoding="utf-8",
     )
+    (VECTORS_DIR / "FFT.md").write_text(
+        render_fft_summary(fft_obj),
+        encoding="utf-8",
+    )
+    (VECTORS_DIR / "LINALG.md").write_text(
+        render_linalg_summary(linalg_obj),
+        encoding="utf-8",
+    )
 
     vector_meta = {}
     for name in sorted(files):
@@ -9542,7 +9560,11 @@ def generate_all() -> None:
             {
                 "file": "generate_semantics.py",
                 "sha256": sha256_file(HERE / "generate_semantics.py"),
-            }
+            },
+            {
+                "file": "generate_fft_linalg.py",
+                "sha256": sha256_file(HERE / "generate_fft_linalg.py"),
+            },
         ],
         "vector_files": vector_meta,
     }

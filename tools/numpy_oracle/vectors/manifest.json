@@ -7,12 +7,16 @@
   "platform_note": "informational; Darwin arm64",
   "generator": {
     "file": "generate_vectors.py",
-    "sha256": "75107d7c842d22839bcb85b1a8dbb1a0969e72ee6c3966db032263045382be4b"
+    "sha256": "0eb313de4639c6edccc1ccb90b1f2b19bccfdcf7025dedd078dda423a4d2c340"
   },
   "auxiliary_generators": [
     {
       "file": "generate_semantics.py",
       "sha256": "b0a03e0b634c5b8595c1722fc4b2e8dd4a26f9facd1e7981b461a219ccb953c2"
+    },
+    {
+      "file": "generate_fft_linalg.py",
+      "sha256": "9f1a9d780b4f217286cc6d50dd915639b92e7a0d7d411616fcd2c90b651a6ff8"
     }
   ],
   "vector_files": {
@@ -36,6 +40,10 @@
       "sha256": "538b7a982a91b1463be433662e431bd7cff6bd8128ba5f677d49ab92c4da60af",
       "bytes": 2520148
     },
+    "fft.json": {
+      "sha256": "a672b46a27252b5b6e731dcd8c93266003fb1313e4fd2cb5ed2fce6fc6477885",
+      "bytes": 1032248
+    },
     "integers_dtypes.json": {
       "sha256": "ab98b44cf3ce70a75af88310e067da0444df703f734ac87fad8a380be0d4a4bf",
       "bytes": 189212
@@ -47,6 +55,10 @@
     "legacy.json": {
       "sha256": "311b06aef32b7c9d071724f6f08fb703192ed6537b7032d593028382434870fa",
       "bytes": 632641
+    },
+    "linalg.json": {
+      "sha256": "25bda2ca280378696e6545bdc1a95c0a7f47e593255aa65428a15fb81dd018b1",
+      "bytes": 775999
     },
     "math_functions.json": {
       "sha256": "3b90d6da4b7c38bd938b90df58e2d1844bde7a10e11b77329318b5d7b61762fc",
