@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math"]
+members = ["crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math", "crates/numrust-fft", "crates/numrust-linalg"]
 resolver = "2"
 
 [package]
@@ -26,6 +26,8 @@ core = ["dep:numrust-core"]
 array = ["dep:numrust-array", "core"]
 ufunc = ["dep:numrust-ufunc", "array", "core"]
 math = ["dep:numrust-math"]
+fft = ["dep:numrust-fft", "core", "math"]
+linalg = ["dep:numrust-linalg", "core", "math"]
 alloc = ["numrust-array?/alloc"]
 
 [dependencies]
@@ -34,3 +36,5 @@ numrust-core = { version = "0.1.0", path = "crates/numrust-core", optional = tru
 numrust-array = { version = "0.1.0", path = "crates/numrust-array", optional = true }
 numrust-ufunc = { version = "0.1.0", path = "crates/numrust-ufunc", optional = true }
 numrust-math = { version = "0.1.0", path = "crates/numrust-math", optional = true }
+numrust-fft = { version = "0.1.0", path = "crates/numrust-fft", optional = true }
+numrust-linalg = { version = "0.1.0", path = "crates/numrust-linalg", optional = true }

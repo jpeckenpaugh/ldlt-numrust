@@ -48,6 +48,18 @@ pub mod math {
     pub use numrust_math::*;
 }
 
+/// NumPy-compatible FFT operations.
+#[cfg(feature = "fft")]
+pub mod fft {
+    pub use numrust_fft::*;
+}
+
+/// NumPy-compatible linear algebra operations.
+#[cfg(feature = "linalg")]
+pub mod linalg {
+    pub use numrust_linalg::*;
+}
+
 #[cfg(feature = "random")]
 pub use numrust_random::{
     sample_count_from_dims, validate_dirichlet_ndim, validate_multinomial_ndim,

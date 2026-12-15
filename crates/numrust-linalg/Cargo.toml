@@ -1,0 +1,14 @@
+[package]
+name = "numrust-linalg"
+version = "0.1.0"
+edition = "2021"
+description = "no_std NumPy-compatible linear algebra operations"
+license = "MIT"
+
+[lib]
+name = "numrust_linalg"
+path = "src/lib.rs"
+
+[dependencies]
+numrust-core = { version = "0.1.0", path = "../numrust-core" }
+numrust-math = { version = "0.1.0", path = "../numrust-math" }
