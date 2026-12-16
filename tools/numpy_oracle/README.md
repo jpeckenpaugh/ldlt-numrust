@@ -455,7 +455,11 @@ PCG64 cache+state, raw next_double mirrors for logistic/laplace/triangular,
 sequential-binomial multinomial mirror, dirichlet gamma/stick-breaking beta
 mirror, multivariate_normal standard-normal + linalg-factor mirror,
 no-draw/zero-size stream checks, structural row sums, EXTENDED.md sync, and
-exact error contracts):
+exact error contracts). multivariate_normal `cholesky` compares stored and
+replayed values within `rtol=atol=1e-10` (zeros/non-finites exact);
+`svd`/`eigh` validate stored shape/finiteness only and compare current public
+output within the same tolerance to the local linalg mirror, whose factor must
+reconstruct the covariance, since LAPACK signs/order are build-dependent:
 
 ```sh
 .venv/bin/python verify_extended.py

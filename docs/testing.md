@@ -190,6 +190,12 @@ With the local `.venv` created (from `tools/numpy_oracle/`):
   `verify_sampling.py`, `verify_discrete.py`, and `verify_extended.py` replay
   public APIs, raw-PCG64 mirrors, cache/state checks, no-draw/zero-size stream
   checks, structural invariants, and exact error contracts for their suites.
+  In `verify_extended.py`, `multivariate_normal` `svd`/`eigh` stored draws are
+  checked for shape/finiteness only because LAPACK eigenvector/singular-vector
+  signs/order vary across builds; current public output is compared within
+  `rtol=atol=1e-10` against the local linalg mirror (which must reconstruct
+  the covariance), while Cholesky stored values are checked at the same
+  tolerance and all stream/state checks remain exact.
 - `verify_bitgenerators.py` checks `vectors/bitgenerators.json` across all five
   generators (seeding, raw streams, state normalization/roundtrip, advance,
   cache sequences, error contracts); `verify_legacy.py` checks

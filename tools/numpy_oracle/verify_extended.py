@@ -18,6 +18,11 @@ Checks:
   - multivariate_normal is mirrored by drawing public standard_normal of the
     documented shape, factoring cov with np.linalg.svd/eigh/cholesky, and
     applying mean + x @ factor.T, checking axis/order, values, and state.
+    Cholesky stored values are checked within a tight tolerance (zeros and
+    non-finite values exact). SVD/eigh factors have LAPACK-build-dependent
+    eigenvector/singular-vector signs and order, so stored values are checked
+    only for shape/finiteness; current public output is compared tightly
+    against the local linalg mirror and the local factor must reconstruct cov.
 - Structural checks: multinomial row sums equal n; dirichlet rows sum to 1
   (or zero for all-zero alpha); output_shape = size + last dimension.
 - No-draw cases preserve the initial PCG64 state exactly.
@@ -73,6 +78,40 @@ def _assert_state(case: dict, bg: np.random.PCG64) -> None:
             case[key],
             value,
         )
+
+
+def _assert_values_close(
+    expected: list[float],
+    actual: list[float],
+    *,
+    label: str,
+    what: str,
+    rtol: float = 1e-10,
+    atol: float = 1e-10,
+) -> None:
+    """Compare flattened float values with zeros/non-finites preserved."""
+    assert len(expected) == len(actual), (
+        label,
+        what,
+        "length mismatch",
+        len(expected),
+        len(actual),
+    )
+    for index, (exp, got) in enumerate(zip(expected, actual)):
+        if math.isnan(exp) or math.isnan(got):
+            assert math.isnan(exp) and math.isnan(got), (
+                label,
+                what,
+                index,
+                exp,
+                got,
+            )
+        elif math.isinf(exp) or math.isinf(got) or exp == 0.0 or got == 0.0:
+            assert exp == got, (label, what, index, exp, got)
+        else:
+            assert math.isclose(
+                exp, got, rel_tol=rtol, abs_tol=atol
+            ), (label, what, index, exp, got, rtol, atol)
 
 
 class _RawPCG64:
@@ -384,6 +423,17 @@ def _verify_dirichlet(case: dict) -> None:
 
 
 def _verify_mvn(case: dict) -> None:
+    """Verify one multivariate_normal case.
+
+    SVD/eigh eigenvectors (and singular vectors for repeated/zero values) can
+    change sign or order across LAPACK builds, which changes individual draws
+    even though the covariance, stream consumption, and state are identical.
+    Stored SVD/eigh draws are therefore validated structurally, while the
+    current public API is checked against a local linalg mirror. Cholesky is
+    unique, so its stored draws are checked closely (not bit-exactly across
+    libm/BLAS builds). Zero-size/no-draw state preservation and the exact
+    PCG64 stream/state check apply to every method.
+    """
     bg = np.random.PCG64(case["seed_u64"])
     rng = np.random.Generator(bg)
     mean = np.array(
@@ -406,9 +456,13 @@ def _verify_mvn(case: dict) -> None:
         "shape mismatch",
     )
     flat = [float(v) for v in arr.reshape(-1)]
-    assert case["values_hex"] == [_hex_float(v) for v in flat], (
+    stored = [_from_hex_float(v) for v in case["values_hex"]]
+    expected_len = int(np.prod(case["output_shape"], dtype=np.int64))
+    assert len(stored) == expected_len, (
         case["label"],
-        "public API value mismatch",
+        "stored values length mismatch",
+        len(stored),
+        expected_len,
     )
     _assert_state(case, bg)
 
@@ -436,12 +490,69 @@ def _verify_mvn(case: dict) -> None:
     else:
         raise AssertionError(method)
     mirrored = (mean + x @ factor.T).reshape(tuple(final_shape))
-    expected_hex = [_hex_float(float(v)) for v in mirrored.reshape(-1)]
-    assert case["values_hex"] == expected_hex, (
-        case["label"],
-        "multivariate_normal algorithm mirror mismatch",
-    )
+    mirrored_flat = [float(v) for v in mirrored.reshape(-1)]
     _assert_state(case, bg2)
+
+    if method == "cholesky":
+        # Cholesky factor is unique: stored draws and both replays should agree
+        # closely; preserve exact zeros/infinities while allowing ULP/FMA drift.
+        _assert_values_close(
+            stored,
+            flat,
+            label=case["label"],
+            what="cholesky public API value mismatch",
+        )
+        _assert_values_close(
+            stored,
+            mirrored_flat,
+            label=case["label"],
+            what="cholesky algorithm mirror mismatch",
+        )
+        _assert_values_close(
+            flat,
+            mirrored_flat,
+            label=case["label"],
+            what="cholesky public/mirror mismatch",
+        )
+        assert all(math.isfinite(v) for v in flat), (
+            case["label"],
+            "cholesky non-finite output",
+        )
+    elif method in ("svd", "eigh"):
+        # LAPACK sign/order differences are valid across builds: never compare
+        # stored draws element-wise to this build's replay. Validate stored
+        # structure/finiteness, then compare current public output to the local
+        # independent mirror and check the mirror factor reconstructs cov.
+        assert all(math.isfinite(v) for v in stored), (
+            case["label"],
+            "stored svd/eigh value is non-finite",
+        )
+        assert all(math.isfinite(v) for v in flat), (
+            case["label"],
+            "svd/eigh public output is non-finite",
+        )
+        assert all(math.isfinite(v) for v in mirrored_flat), (
+            case["label"],
+            "svd/eigh mirror output is non-finite",
+        )
+        reconstructed = factor @ factor.T
+        assert np.allclose(
+            reconstructed,
+            cov,
+            rtol=1e-10,
+            atol=1e-10,
+        ), (
+            case["label"],
+            "svd/eigh factor covariance reconstruction mismatch",
+        )
+        _assert_values_close(
+            mirrored_flat,
+            flat,
+            label=case["label"],
+            what="svd/eigh public API vs local mirror mismatch",
+        )
+    else:
+        raise AssertionError(method)
 
     if size == 0 or size == [0] or (
         isinstance(size, list) and 0 in size
@@ -453,7 +564,6 @@ def _verify_mvn(case: dict) -> None:
                 "zero-size mvn consumed stream",
                 key,
             )
-
 
 def main() -> int:
     obj = json.loads(
