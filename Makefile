@@ -11,7 +11,7 @@ PYTHON ?= python3
 test:
 	$(CARGO) test --workspace --all-features --all-targets
 
-## Run the workspace test suite with default features only.
+## Run the default-members (root facade + library crates) tests with default features only.
 test-default:
 	$(CARGO) test --all-targets
 

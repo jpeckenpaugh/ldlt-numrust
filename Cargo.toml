@@ -1,9 +1,11 @@
 [workspace]
 members = ["crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math", "crates/numrust-fft", "crates/numrust-linalg", "crates/numrust-bench"]
-# Include the root facade and every workspace crate in bare `cargo test` /
-# `cargo build` invocations so `cargo test --all-targets` exercises the entire
-# workspace from the repository root.
-default-members = [".", "crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math", "crates/numrust-fft", "crates/numrust-linalg", "crates/numrust-bench"]
+# Include the root facade and every library crate in bare `cargo test` /
+# `cargo build` invocations so `cargo test --all-targets` exercises all library
+# crates from the repository root. The std-only benchmark crate stays in
+# `members` (built via `--workspace` or `-p numrust-bench`) so bare target
+# checks remain usable on bare-metal targets.
+default-members = [".", "crates/numrust-core", "crates/numrust-array", "crates/numrust-ufunc", "crates/numrust-random", "crates/numrust-math", "crates/numrust-fft", "crates/numrust-linalg"]
 resolver = "2"
 
 [package]

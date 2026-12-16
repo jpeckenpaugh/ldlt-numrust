@@ -122,7 +122,7 @@ python3 tools/numpy_oracle/check_manifest.py
 
 CI runs Rust tests/lints/feature-target checks on Ubuntu (including
 `wasm32-unknown-unknown` and `thumbv7em-none-eabi`). The NumPy oracle job runs
-on macOS arm64 (`macos-14`) to match the canonical FMA/libm reference platform
+on macOS arm64 (`macos-15`) to match the canonical FMA/libm reference platform
 used to generate the checked-in vectors. The complete command list,
 feature/target matrices, oracle verifier scripts, CI jobs, and local
 oracle-venv setup are in [Testing](docs/testing.md).

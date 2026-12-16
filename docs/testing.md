@@ -123,8 +123,10 @@ make oracle
 Equivalent direct Cargo commands:
 
 ```sh
-# `default-members` includes the root facade and every crate, so a bare
-# `cargo test` (or `cargo test --all-targets`) runs the entire workspace.
+# `default-members` includes the root facade and every library crate, so a
+# bare `cargo test` (or `cargo test --all-targets`) runs all library crates.
+# The std-only benchmark crate is a workspace member built separately with
+# `-p numrust-bench` or `--workspace`.
 cargo test --all-targets
 cargo test --workspace --all-features --all-targets
 cargo test --workspace
@@ -281,7 +283,8 @@ runners; the checked-in numbers are a machine-specific snapshot.
      `--all-features`.
    - Tests: `cargo test --workspace --all-targets` (default features),
      `--features alloc`, `--all-features`, and `cargo test --all-targets` via
-     `default-members`.
+     `default-members` (root facade plus every library crate; the benchmark
+     binary is covered by the `--workspace` runs).
    - Feature checks with `--no-default-features`: no features, `random`, `core`,
      `array`, `ufunc`, `math`, `fft`, `linalg`, `fft,linalg`, `array,alloc`,
      and `core,array,ufunc` (the last is CI-only beyond the local list above).
@@ -292,7 +295,7 @@ runners; the checked-in numbers are a machine-specific snapshot.
    - Default-feature dependency audit via `cargo tree -p numrust --edges normal`
      asserting only workspace crates.
    - `python3 tools/numpy_oracle/check_manifest.py` (stdlib-only manifest check).
-2. **NumPy oracle consistency** (macOS 14 arm64, Python 3.12, pinned
+2. **NumPy oracle consistency** (macOS 15 arm64, Python 3.12, pinned
    NumPy 2.5.5). The oracle job runs on an Apple Silicon runner to match the
    canonical macOS arm64 reference platform for FMA/libm-sensitive values
    (e.g. `uniform_float64/large_span_seed0_size1`); Linux x86_64 libm/FMA

@@ -20,9 +20,11 @@ dependencies.
 | `numrust-fft` | `crates/numrust-fft` | Caller-buffer FFT/ifft/rfft/irfft/fft2/fftn transforms, shifts, frequency generators; optional `alloc` `*_vec` helpers | `numrust-core`, `numrust-math` |
 | `numrust-linalg` | `crates/numrust-linalg` | Caller-buffer solve/inv/det/slogdet/cholesky/qr/svd/eig/eigh/norm/matrix_power/matmul/dot/transpose and scratch-length helpers | `numrust-core`, `numrust-math` |
 
-The root `Cargo.toml` lists the facade and all seven crates in
+The root `Cargo.toml` lists the facade and all seven library crates in
 `default-members`, so bare `cargo test` / `cargo test --all-targets` exercises
-the whole workspace.
+every library crate. The std-only benchmark binary (`crates/numrust-bench`) is
+a workspace member but not a default member, so it is built separately with
+`-p numrust-bench` or `--workspace`.
 
 ## Feature and dependency graph
 
