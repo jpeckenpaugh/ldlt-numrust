@@ -106,6 +106,22 @@ for details.
 
 ### Rust workspace commands
 
+The canonical whole-suite command is `make test` (245 tests), which runs
+`cargo test --workspace --all-features --all-targets`. The root `Makefile` also
+provides `make test-default`, `make check`, `make fmt`, `make fmt-check`,
+`make clippy`, `make oracle` (manifest checksums), and `make bench`.
+
+```sh
+make test
+make test-default
+make check
+make fmt-check
+make clippy
+make oracle
+```
+
+Equivalent direct Cargo commands:
+
 ```sh
 # `default-members` includes the root facade and every crate, so a bare
 # `cargo test` (or `cargo test --all-targets`) runs the entire workspace.
@@ -276,7 +292,13 @@ runners; the checked-in numbers are a machine-specific snapshot.
    - Default-feature dependency audit via `cargo tree -p numrust --edges normal`
      asserting only workspace crates.
    - `python3 tools/numpy_oracle/check_manifest.py` (stdlib-only manifest check).
-2. **NumPy oracle consistency** (Ubuntu, Python 3.12, pinned NumPy):
+2. **NumPy oracle consistency** (macOS 14 arm64, Python 3.12, pinned
+   NumPy 2.5.5). The oracle job runs on an Apple Silicon runner to match the
+   canonical macOS arm64 reference platform for FMA/libm-sensitive values
+   (e.g. `uniform_float64/large_span_seed0_size1`); Linux x86_64 libm/FMA
+   differences would otherwise cause ~1 ULP mismatches against the checked-in
+   vectors. The Rust test job remains on Ubuntu and separately covers Linux,
+   `wasm32-unknown-unknown`, and `thumbv7em-none-eabi`. Job steps:
    - `generate_vectors.py --check` plus every verifier script:
      `verify_existing_vectors.py`, `verify_integers_dtypes.py`,
      `verify_continuous.py`, `verify_sampling.py`, `verify_discrete.py`,
@@ -291,11 +313,13 @@ Repository support files:
   environment with the stable Rust toolchain (rustfmt/clippy plus wasm32 and
   thumb targets) and pinned Python/NumPy oracle requirements; it runs
   `cargo test --workspace --all-features --all-targets`.
+- **`Makefile`** provides the canonical `make test` target plus `test-default`,
+  `check`, `fmt`, `fmt-check`, `clippy`, `oracle`, and `bench` shortcuts.
 - **`config/default.toml`** holds informational default run/verification
   settings (canonical test command `cargo test --workspace --all-features
-  --all-targets`, workspace/all-targets/all-features flags, formatting and
-  clippy commands). It is a convenience descriptor for scorecards and tooling,
-  not a file loaded or required by the `numrust` crate.
+  --all-targets`, equivalent `make test`, workspace/all-targets/all-features
+  flags, formatting and clippy commands). It is a convenience descriptor for
+  scorecards and tooling, not a file loaded or required by the `numrust` crate.
 - **`tools/numpy_oracle/.venv/`** is local-only and gitignored.
 - **`tools/numpy_oracle/check_manifest.py`** needs only the Python standard
   library.

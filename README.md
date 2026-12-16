@@ -100,16 +100,32 @@ Tooling details live in [`tools/numpy_oracle/README.md`](tools/numpy_oracle/READ
 
 ## Verification
 
+The canonical whole-suite command is `make test` (245 tests):
+
+```sh
+make test
+make check
+make clippy
+make oracle
+```
+
+It runs `cargo test --workspace --all-features --all-targets`. Equivalent
+direct commands include:
+
 ```sh
 cargo test --all-targets
 cargo test --workspace --all-features --all-targets
-cargo check --no-default-features
+cargo check --workspace --all-targets --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 python3 tools/numpy_oracle/check_manifest.py
 ```
 
-The complete command list, feature/target matrices, oracle verifier scripts,
-CI jobs, and local oracle-venv setup are in [Testing](docs/testing.md).
+CI runs Rust tests/lints/feature-target checks on Ubuntu (including
+`wasm32-unknown-unknown` and `thumbv7em-none-eabi`). The NumPy oracle job runs
+on macOS arm64 (`macos-14`) to match the canonical FMA/libm reference platform
+used to generate the checked-in vectors. The complete command list,
+feature/target matrices, oracle verifier scripts, CI jobs, and local
+oracle-venv setup are in [Testing](docs/testing.md).
 
 ## License and attribution
 

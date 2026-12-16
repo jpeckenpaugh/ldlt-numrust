@@ -12,6 +12,7 @@ edition = "2021"
 
 [test]
 command = "cargo test --workspace --all-features --all-targets"
+make_command = "make test"
 all_targets = true
 workspace = true
 features = ["all"]

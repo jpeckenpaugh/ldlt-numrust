@@ -162,7 +162,10 @@ jobs:
 
   oracle:
     name: NumPy oracle consistency
-    runs-on: ubuntu-latest
+    # The checked-in vectors were generated on macOS arm64 with NumPy 2.5.5,
+    # the canonical reference platform for FMA/libm-sensitive values. Run the
+    # oracle verifiers on the same platform so exact checks stay strict.
+    runs-on: macos-14
     defaults:
       run:
         working-directory: tools/numpy_oracle
