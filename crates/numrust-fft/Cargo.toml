@@ -3,6 +3,7 @@ name = "numrust-fft"
 version = "0.1.0"
 edition = "2021"
 description = "no_std NumPy-compatible FFT operations"
+repository = "https://github.com/jpeckenpaugh/ldlt-numrust"
 license = "MIT"
 
 [lib]

@@ -3,6 +3,7 @@ name = "numrust-linalg"
 version = "0.1.0"
 edition = "2021"
 description = "no_std NumPy-compatible linear algebra operations"
+repository = "https://github.com/jpeckenpaugh/ldlt-numrust"
 license = "MIT"
 
 [lib]
